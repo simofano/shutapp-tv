@@ -1,0 +1,348 @@
+"""Test del guardiano con una TV finta in memoria. Avvio: python -m unittest discover -s tests"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
+from mem_tv import Clock, MemTv, png  # noqa: E402
+from shutapp_tv import guard as g  # noqa: E402
+from shutapp_tv import ssap  # noqa: E402
+from test_detectors import frame  # noqa: E402
+
+
+def make(tv: MemTv, **opts):
+    clock = Clock()
+    options = g.Options.from_dict(opts)
+    gd = g.Guard("tv1", tv.connect, lambda: options, clock=clock, wall=clock)
+    return gd, clock, options
+
+
+class NetflixGuardTest(unittest.TestCase):
+
+    def test_muto_a_inizio_spot_e_ripristino(self):
+        tv = MemTv()
+        gd, clock, _ = make(tv)
+        self.assertEqual(gd.tick(), 1.5)
+        self.assertFalse(tv.muted)
+        tv.netflix_ad = True
+        gd.tick()
+        self.assertTrue(tv.muted)
+        self.assertEqual(tv.toasts, [g.MSG_AD_START])
+        self.assertEqual(gd.status()["state"], "streaming_ad")
+        self.assertEqual(gd.status()["service"], "Netflix")
+        tv.netflix_ad = False
+        gd.tick()
+        self.assertFalse(tv.muted)
+        self.assertEqual(tv.toasts, [g.MSG_AD_START])   # niente messaggio di fine (facoltativo)
+
+    def test_messaggio_di_fine_e_senza_messaggi(self):
+        tv = MemTv()
+        gd, _, _ = make(tv, toast_end=True)
+        tv.netflix_ad = True
+        gd.tick()
+        tv.netflix_ad = False
+        gd.tick()
+        self.assertEqual(tv.toasts, [g.MSG_AD_START, g.MSG_AD_END])
+        tv2 = MemTv()
+        gd2, _, _ = make(tv2, toasts=False)
+        tv2.netflix_ad = True
+        gd2.tick()
+        self.assertTrue(tv2.muted)
+        self.assertEqual(tv2.toasts, [])
+
+    def test_muto_dell_utente_non_si_tocca(self):
+        tv = MemTv()
+        tv.muted = True                     # messo col telecomando
+        gd, _, _ = make(tv)
+        tv.netflix_ad = True
+        gd.tick()
+        tv.netflix_ad = False
+        gd.tick()
+        self.assertTrue(tv.muted)
+        self.assertNotIn("set_mute(False)", tv.calls)
+
+    def test_schermo_nero_dopo_il_messaggio(self):
+        tv = MemTv()
+        gd, clock, _ = make(tv, blank=True)
+        tv.netflix_ad = True
+        gd.tick()
+        self.assertTrue(tv.muted)
+        self.assertFalse(tv.screen_off)     # prima si legge il messaggio
+        clock.advance(1.5)
+        gd.tick()
+        self.assertFalse(tv.screen_off)
+        clock.advance(1.5)
+        gd.tick()                            # 3 s dopo
+        self.assertTrue(tv.screen_off)
+        tv.netflix_ad = False
+        gd.tick()
+        self.assertFalse(tv.screen_off)
+        self.assertFalse(tv.muted)
+        calls = [c for c in tv.calls if c in ("screen_on", "set_mute(False)")]
+        self.assertEqual(calls, ["screen_on", "set_mute(False)"])   # prima lo schermo, poi l'audio
+
+    def test_spot_breve_niente_schermo_nero(self):
+        tv = MemTv()
+        gd, clock, _ = make(tv, blank=True)
+        tv.netflix_ad = True
+        gd.tick()
+        tv.netflix_ad = False
+        clock.advance(1.5)
+        gd.tick()                            # spot finito prima dei 3 s
+        clock.advance(3)
+        gd.tick()
+        self.assertNotIn("screen_off", tv.calls)
+
+    def test_schermo_nero_subito_senza_messaggi(self):
+        tv = MemTv()
+        gd, _, _ = make(tv, blank=True, toasts=False)
+        tv.netflix_ad = True
+        gd.tick()
+        self.assertTrue(tv.screen_off)
+
+
+class StreamingGuardTest(unittest.TestCase):
+    """Prime Video e Disney+ con gli screenshot veri della TV dell'utente."""
+
+    def check(self, app, ad_shot, film_shot, label):
+        tv = MemTv(app=app)
+        gd, _, _ = make(tv)
+        tv.stream_shot = film_shot
+        gd.tick()
+        self.assertFalse(tv.muted)
+        self.assertEqual(gd.status()["state"], "streaming")
+        self.assertEqual(gd.status()["service"], label)
+        tv.stream_shot = ad_shot
+        self.assertEqual(gd.tick(), 1.5)
+        self.assertTrue(tv.muted)
+        self.assertEqual(gd.status()["message"], label + ": PUBBLICITÀ")
+        tv.stream_shot = film_shot
+        gd.tick()
+        self.assertFalse(tv.muted)
+
+    def test_prime_video(self):
+        self.check(ssap.APP_PRIME, "prime_ad.jpg", "prime_film.jpg", "Prime Video")
+
+    def test_disney(self):
+        self.check(ssap.APP_DISNEY, "disney_ad_inizio.jpg", "disney_film_comandi.jpg", "Disney+")
+
+    def test_opzione_spenta(self):
+        tv = MemTv(app=ssap.APP_PRIME)
+        tv.stream_shot = "prime_ad.jpg"
+        gd, _, _ = make(tv, prime=False)
+        self.assertEqual(gd.tick(), 4)
+        self.assertFalse(tv.muted)
+        self.assertNotIn("screenshot", tv.calls)
+        self.assertEqual(gd.status()["state"], "waiting")
+
+    def test_tutto_spento(self):
+        tv = MemTv()
+        gd, _, _ = make(tv, netflix=False, prime=False, disney=False, live=False)
+        gd.tick()
+        self.assertEqual(gd.status()["state"], "disabled")
+
+
+class VolumeGuardTest(unittest.TestCase):
+
+    def test_volume_basso_e_ripristino(self):
+        tv = MemTv(volume=20)
+        gd, _, _ = make(tv, low_volume=True, low_volume_level=3)
+        tv.netflix_ad = True
+        gd.tick()
+        self.assertEqual(tv.volume, 3)
+        self.assertFalse(tv.muted)          # niente muto in questa modalità
+        tv.netflix_ad = False
+        gd.tick()
+        self.assertEqual(tv.volume, 20)
+
+    def test_volume_cambiato_dall_utente_non_si_tocca(self):
+        tv = MemTv(volume=20)
+        gd, _, _ = make(tv, low_volume=True, low_volume_level=3)
+        tv.netflix_ad = True
+        gd.tick()
+        tv.volume = 10                       # col telecomando durante lo spot
+        tv.netflix_ad = False
+        gd.tick()
+        self.assertEqual(tv.volume, 10)
+
+    def test_volume_gia_basso(self):
+        tv = MemTv(volume=2)
+        gd, _, _ = make(tv, low_volume=True, low_volume_level=3)
+        tv.netflix_ad = True
+        gd.tick()
+        tv.netflix_ad = False
+        gd.tick()
+        self.assertEqual(tv.volume, 2)
+        self.assertFalse(any(c.startswith("set_volume") for c in tv.calls))
+
+
+class ErrorGuardTest(unittest.TestCase):
+
+    def test_attesa_crescente_e_ripresa(self):
+        tv = MemTv()
+        gd, _, _ = make(tv)
+        tv.offline = True
+        delays = [gd.tick() for _ in range(7)]
+        self.assertEqual(delays, [5, 10, 20, 40, 60, 60, 60])
+        self.assertEqual(gd.status()["state"], "unreachable")
+        tv.offline = False
+        self.assertEqual(gd.tick(), 1.5)
+        tv.offline = True
+        self.assertEqual(gd.tick(), 5)       # l'attesa riparte da 5 s
+
+    def test_tv_spenta_durante_lo_spot_azzera_i_flag(self):
+        tv = MemTv()
+        gd, _, _ = make(tv)
+        tv.netflix_ad = True
+        gd.tick()
+        self.assertTrue(gd.we_muted)
+        tv.offline = True
+        gd.tick()
+        self.assertFalse(gd.we_muted)        # lo stato della TV non è più noto
+        self.assertIsNone(gd.tv)
+        tv.offline = False
+        tv.netflix_ad = False
+        gd.tick()
+        self.assertNotIn("set_mute(False)", tv.calls)   # non tocca un muto che non conosce più
+
+    def test_chiave_non_valida(self):
+        tv = MemTv()
+        tv.pairing_broken = True
+        gd, _, _ = make(tv)
+        with self.assertLogs("shutapp.guard", "WARNING"):   # messaggio atteso, non a schermo
+            self.assertEqual(gd.tick(), 60)
+        self.assertEqual(gd.status()["state"], "needs_pairing")
+
+    def test_altra_app_ripristina(self):
+        tv = MemTv()
+        gd, _, _ = make(tv)
+        tv.netflix_ad = True
+        gd.tick()
+        tv.app = "youtube.leanback.v4"
+        self.assertEqual(gd.tick(), 4)
+        self.assertFalse(tv.muted)
+        self.assertEqual(gd.status()["state"], "waiting")
+
+    def test_opzioni_spente(self):
+        tv = MemTv()
+        gd, _, opts = make(tv)
+        tv.netflix_ad = True
+        gd.tick()
+        opts.netflix = opts.prime = opts.disney = opts.live = False
+        self.assertEqual(gd.tick(), 4)
+        self.assertFalse(tv.muted)
+        self.assertIsNone(gd.tv)
+        self.assertEqual(gd.status()["state"], "disabled")
+
+    def test_netflix_disattivato_non_controlla(self):
+        tv = MemTv()
+        gd, _, _ = make(tv, netflix=False)
+        tv.netflix_ad = True
+        gd.tick()
+        self.assertFalse(tv.muted)
+        self.assertNotIn("screenshot", tv.calls)
+
+    def test_ripristino_allo_spegnimento(self):
+        tv = MemTv()
+        gd, _, _ = make(tv, blank=True, toasts=False)
+        tv.netflix_ad = True
+        gd.tick()
+        gd.shutdown()
+        self.assertFalse(tv.muted)
+        self.assertFalse(tv.screen_off)
+        self.assertEqual(gd.status()["state"], "stopped")
+
+
+class LiveGuardTest(unittest.TestCase):
+
+    def setUp(self):
+        self.tv = MemTv(app=ssap.APP_LIVETV)
+        self.n = 0
+        self.logo = "A"
+        self.tv.frame = self._frame
+        self.gd, self.clock, _ = make(self.tv)
+
+    def _frame(self) -> bytes:
+        self.n += 1
+        return png(frame(self.n, self.logo, seed=11))
+
+    def run_ticks(self, k: int):
+        for _ in range(k):
+            d = self.gd.tick()
+            self.clock.advance(d)
+
+    def test_impara_poi_muto_durante_lo_spot(self):
+        self.run_ticks(15)
+        st = self.gd.status()
+        self.assertEqual(st["channel"], "46 Cartoonito HD")
+        self.assertEqual(st["logos"], 1)
+        self.assertFalse(self.tv.muted)
+        self.assertEqual(len(self.gd.logos.load("46 Cartoonito HD")), 1)   # salvato subito
+        self.logo = None                      # spot
+        self.run_ticks(2)
+        self.assertTrue(self.tv.muted)
+        self.assertEqual(self.gd.status()["state"], "live_ad")
+        self.logo = "A"
+        self.run_ticks(1)
+        self.assertFalse(self.tv.muted)
+
+    def test_cambio_canale(self):
+        self.run_ticks(15)
+        self.logo = None
+        self.run_ticks(2)
+        self.assertTrue(self.tv.muted)
+        self.tv.channel = ssap.Channel("5", "Canale 5", "c5")
+        self.run_ticks(1)                     # durante lo spot il canale si controlla a ogni giro
+        self.assertFalse(self.tv.muted)       # ripristino al cambio canale
+        st = self.gd.status()
+        self.assertEqual(st["channel"], "5 Canale 5")
+        self.assertEqual(st["logos"], 0)
+        self.assertEqual(st["state"], "learning")
+        # tornando su Cartoonito il logo è già noto
+        self.tv.channel = ssap.Channel("46", "Cartoonito HD", "c46")
+        self.logo = "A"
+        self.run_ticks(4)
+        self.assertEqual(self.gd.status()["logos"], 1)
+
+    def test_reimpara_canale(self):
+        self.run_ticks(15)
+        self.gd.relearn_channel()
+        self.run_ticks(1)
+        self.assertEqual(self.gd.status()["logos"], 0)
+        self.assertEqual(self.gd.logos.load("46 Cartoonito HD"), [])
+
+
+class ThreadGuardTest(unittest.TestCase):
+
+    def test_thread_si_ferma_e_ripristina(self):
+        tv = MemTv()
+        timing = g.Timing(netflix=0.05, idle=0.05, backoff_min=0.05, backoff_max=0.1)
+        opts = g.Options()
+        gd = g.Guard("tv1", tv.connect, lambda: opts, timing=timing)
+        tv.netflix_ad = True
+        gd.start()
+        deadline = time.monotonic() + 10
+        while not tv.muted and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(tv.muted)
+        gd.stop()
+        self.assertFalse(tv.muted)
+
+
+class OptionsTest(unittest.TestCase):
+
+    def test_livelli(self):
+        o = g.Options.from_dict({"blank": True, "low_volume_level": "5"}, {"blank": False, "zzz": 1})
+        self.assertFalse(o.blank)
+        self.assertEqual(o.low_volume_level, 5)
+        self.assertTrue(o.netflix)
+
+
+if __name__ == "__main__":
+    unittest.main()

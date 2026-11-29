@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+
+# Pacchetto per il Raspberry Pi (si rifà con pacchetto.ps1)
+dist/
+
+# App Android (shutapp_music): file generati e chiavi di firma
+shutapp_music/build/
+*.apk
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.vscode/

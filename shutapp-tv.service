@@ -1,0 +1,25 @@
+[Unit]
+Description=shutApp - muto automatico durante la pubblicità sulle TV
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=shutapp
+Group=shutapp
+ExecStart=/usr/bin/python3 /opt/shutapp-tv/run.py run
+Restart=always
+RestartSec=5
+# Allo spegnimento shutApp toglie il muto su tutte le TV: gli diamo tempo.
+TimeoutStopSec=40
+Environment=PYTHONUNBUFFERED=1
+
+# Protezioni: il servizio può scrivere solo nelle sue cartelle.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/etc/shutapp-tv /var/lib/shutapp-tv
+
+[Install]
+WantedBy=multi-user.target
