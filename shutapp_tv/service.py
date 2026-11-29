@@ -128,7 +128,8 @@ class Manager:
         if self.store.take_forget_request(tv_id):
             logos.clear()
         gd = Guard(tv.get("name") or tv_id, make(tv, self.store),
-                   lambda: self.store.options_for(tv_id), logos=logos, timing=self.timing)
+                   lambda: self.store.options_for(tv_id), logos=logos, timing=self.timing,
+                   words=self.store.ad_words)
         self.guards[tv_id] = gd
         gd.start()
         log.info("%s: guardiano avviato (%s, %s)", tv_id, tv.get("name"), tv.get("ip"))

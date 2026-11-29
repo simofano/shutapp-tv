@@ -146,7 +146,8 @@ const OPTS = [
   ["netflix", "Netflix", "Muto durante la pubblicità di Netflix."],
   ["prime", "Prime Video", "Muto durante la pubblicità di Prime Video."],
   ["disney", "Disney+", "Muto durante la pubblicità di Disney+."],
-  ["live", "Canali TV", "Muto quando sparisce il logo del canale (sperimentale)."],
+  ["live", "Canali TV: logo", "Muto quando sparisce il logo del canale (sperimentale)."],
+  ["live_text", "Canali TV: scritte", "Muto quando negli angoli compare «Pubblicità», «Promo» o simili (sperimentale). Gli spot senza scritta restano con l'audio."],
   ["blank", "Schermo nero", "Durante lo spot spegne anche lo schermo; audio e programma continuano."],
   ["toasts", "Messaggio a inizio spot", "Mostra sulla TV «🔇 shutApp: pubblicità in muto»."],
   ["toast_end", "Messaggio a fine spot", "Mostra sulla TV «🔊 shutApp: fine pubblicità»."],
@@ -205,6 +206,12 @@ function optionsBox(values, onChange) {
         onchange: () => onChange({low_volume_level: Math.max(0, Math.min(30, parseInt(lv.value || "0", 10)))})});
       box.append(el("div", {class: "level"}, el("span", {class: "sub"}, "Livello del volume:"), lv));
     }
+    if (key === "live_text") {
+      const th = el("input", {type: "number", min: 5, max: 120, value: values.text_hold,
+        onfocus: () => editing = true, onblur: () => editing = false,
+        onchange: () => onChange({text_hold: Math.max(5, Math.min(120, parseInt(th.value || "25", 10)))})});
+      box.append(el("div", {class: "level"}, el("span", {class: "sub"}, "Secondi di muto dopo l'ultima scritta:"), th));
+    }
   }
   return box;
 }
@@ -219,7 +226,7 @@ function tvCard(tv) {
     el("span", {class: "badge " + cls}, label)));
   card.append(el("p", {class: "msg"}, st.message || ""));
   let meta = "IP " + tv.ip;
-  if (st.channel) meta += " · logo " + (st.score ?? 0) + "% · " + (st.logos || 0) + " loghi per questo canale";
+  if (st.channel && st.score != null) meta += " · logo " + st.score + "% · " + (st.logos || 0) + " loghi per questo canale";
   if (st.in_ad) meta += " · " + (st.we_lowered ? "volume abbassato" : st.we_muted ? "in muto" : "spot (muto dell'utente)") + (st.we_blanked ? ", schermo nero" : "");
   card.append(el("div", {class: "meta"}, meta));
 

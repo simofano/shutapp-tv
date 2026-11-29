@@ -23,13 +23,23 @@ python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' \
   || fail "serve Python 3.9 o più recente (trovato: $(python3 --version 2>&1))"
 echo "   $(python3 --version)"
 
-say "2/7 Controllo Pillow (libreria per le immagini)"
+say "2/7 Controllo Pillow (immagini) e Tesseract (lettura delle scritte)"
+MISSING=""
 if python3 -c 'import PIL' 2>/dev/null; then
   echo "   Pillow già presente"
 else
-  echo "   Installo python3-pil con apt…"
+  MISSING="python3-pil"
+fi
+if command -v tesseract >/dev/null; then
+  echo "   Tesseract già presente"
+else
+  MISSING="$MISSING tesseract-ocr"
+fi
+if [ -n "$MISSING" ]; then
+  echo "   Installo con apt:$MISSING…"
   apt-get update -q
-  apt-get install -y -q python3-pil
+  # shellcheck disable=SC2086
+  apt-get install -y -q $MISSING
 fi
 
 say "3/7 Controllo la porta della pagina web"

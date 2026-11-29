@@ -343,6 +343,112 @@ class OptionsTest(unittest.TestCase):
         self.assertEqual(o.low_volume_level, 5)
         self.assertTrue(o.netflix)
 
+    def test_scritte(self):
+        o = g.Options.from_dict({"live": False, "netflix": False, "prime": False, "disney": False})
+        self.assertFalse(o.anything_on())
+        o = g.Options.from_dict({"live": False, "netflix": False, "prime": False, "disney": False,
+                                 "live_text": True, "text_hold": "30"})
+        self.assertTrue(o.anything_on())
+        self.assertEqual(o.text_hold, 30)
+
+
+class TextGuardTest(unittest.TestCase):
+    """Scritte "PUBBLICITÀ"/"Promo" sui canali, con un lettore di scritte finto."""
+
+    def setUp(self):
+        self.tv = MemTv(app=ssap.APP_LIVETV)
+        self.n = 0
+        self.tv.frame = self._frame
+        self.text: list = []
+        self.calls = 0
+        self.words_seen = None
+        self.clock = Clock()
+
+    def _frame(self) -> bytes:
+        self.n += 1
+        return png(frame(self.n, "A", seed=11))
+
+    def _read(self, img, words):
+        self.calls += 1
+        self.words_seen = list(words)
+        if self.text is None:
+            raise g.adtext.TextUnavailable("Tesseract non installato")
+        return list(self.text)
+
+    def make(self, **opts):
+        options = g.Options.from_dict(opts)
+        self.gd = g.Guard("tv1", self.tv.connect, lambda: options, clock=self.clock, wall=self.clock,
+                          words=lambda: ["pubblicita", "promo"], read_text=self._read)
+
+    def tick(self):
+        self.clock.advance(self.gd.tick())
+
+    def test_muto_con_la_scritta_e_tenuta(self):
+        self.make(live=False, live_text=True, text_hold=25)
+        self.tick()
+        self.assertFalse(self.tv.muted)
+        self.assertEqual(self.gd.status()["state"], "live")
+        self.assertEqual(self.words_seen, ["pubblicita", "promo"])
+        self.text = ["pubblicita"]
+        self.tick()
+        self.assertTrue(self.tv.muted)
+        st = self.gd.status()
+        self.assertEqual(st["state"], "live_ad")
+        self.assertIn("«pubblicita»", st["message"])
+        self.assertNotIn("score", st)                  # logo spento
+        self.text = []                                  # la scritta sparisce: il muto resta
+        for _ in range(8):                              # 8 × 2,5 s = 20 s
+            self.tick()
+            self.assertTrue(self.tv.muted)
+        self.text = ["promo"]                           # nuovo spot: la tenuta riparte
+        self.tick()
+        self.text = []
+        for _ in range(9):
+            self.tick()
+        self.assertTrue(self.tv.muted)
+        self.tick()                                     # 25 s senza scritte
+        self.assertFalse(self.tv.muted)
+        self.assertEqual(self.gd.status()["state"], "live")
+
+    def test_cambio_canale_toglie_il_muto(self):
+        self.make(live=False, live_text=True)
+        self.text = ["pubblicita"]
+        self.tick()
+        self.assertTrue(self.tv.muted)
+        self.text = []
+        self.tv.channel = ssap.Channel("5", "Canale 5", "c5")
+        self.tick()
+        self.assertFalse(self.tv.muted)
+
+    def test_opzione_spenta(self):
+        self.make(live=True, live_text=False)
+        self.text = ["pubblicita"]
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.calls, 0)
+        self.assertFalse(self.tv.muted)
+
+    def test_con_il_logo(self):
+        self.make(live=True, live_text=True)
+        self.tick()
+        st = self.gd.status()
+        self.assertEqual(st["state"], "learning")
+        self.assertIn("score", st)
+        self.text = ["promo"]                           # la scritta vince anche mentre impara il logo
+        self.tick()
+        self.assertTrue(self.tv.muted)
+        self.assertEqual(self.gd.status()["state"], "live_ad")
+
+    def test_tesseract_mancante(self):
+        self.make(live=False, live_text=True)
+        self.text = None
+        self.tick()
+        st = self.gd.status()
+        self.assertFalse(self.tv.muted)
+        self.assertEqual(st["state"], "live")
+        self.assertIn("Tesseract non installato", st["message"])
+        self.assertEqual(st["text_error"], "Tesseract non installato")
+
 
 if __name__ == "__main__":
     unittest.main()

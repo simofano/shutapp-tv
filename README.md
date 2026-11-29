@@ -26,7 +26,7 @@ shutApp gira sul Raspberry Pi e mette in **muto** le TV LG durante la **pubblici
 2. Copia il pacchetto sul Pi. Sostituisci `rpi.local` con l'indirizzo del Pi se non funziona (lo vedi sul Pi con il comando `hostname -I`):
 
    ```powershell
-   scp C:\Projects\CLAUDE\addio\dist\shutapp-tv.tar.gz simone@rpi.local:~
+   scp C:\Projects\CLAUDE\shut-app\dist\shutapp-tv.tar.gz simone@rpi.local:~
    ```
 
    La prima volta ti chiede se ti fidi del Pi: scrivi `yes`. Poi scrivi la password dell'utente `simone` del Pi.
@@ -106,7 +106,8 @@ Valgono per tutte le TV. Ogni TV può avere le sue: apri "Opzioni" nella scheda 
 | Netflix | Muto durante la pubblicità di Netflix |
 | Prime Video | Muto durante la pubblicità di Prime Video |
 | Disney+ | Muto durante la pubblicità di Disney+ |
-| Canali TV | Muto quando sparisce il logo del canale (sperimentale) |
+| Canali TV: logo | Muto quando sparisce il logo del canale (sperimentale) |
+| Canali TV: scritte | Muto quando negli angoli compare "Pubblicità", "Promo" o simili (sperimentale, spenta all'inizio). Il muto resta per alcuni secondi dopo l'ultima scritta vista (25 all'inizio, si cambia sotto la casella). Gli spot senza scritta restano con l'audio |
 | Schermo nero | Durante lo spot spegne anche lo schermo; audio e programma continuano |
 | Messaggio a inizio spot | Mostra sulla TV "🔇 shutApp: pubblicità in muto" |
 | Messaggio a fine spot | Mostra sulla TV "🔊 shutApp: fine pubblicità" |
@@ -120,6 +121,14 @@ shutApp toglie solo il muto che ha messo lui. Se metti tu il muto col telecomand
 - A ogni cambio canale ricontrolla il logo per circa un minuto e lo aggiorna se è cambiato.
 - Se uno "spot" dura più di 8 minuti, shutApp pensa che il logo sia cambiato: toglie il muto e lo reimpara.
 - Se un canale si comporta male, nella scheda della TV premi **Reimpara questo canale**.
+
+### Scritte di pubblicità
+
+Su alcuni canali il logo resta anche durante gli spot (es. Cartoonito, Frisbee), ma compaiono delle scritte: Frisbee mostra **"PUBBLICITÀ"** in alto a destra all'inizio di ogni spot e **"Promo"** durante le sue autopromozioni. Con l'opzione "Canali TV: scritte" shutApp legge gli angoli dello schermo con **Tesseract** (lo installa `install.sh`).
+
+- Parole cercate: pubblicità, promo (anche promozione, promozionale), telepromozione, pubbliredazionale, televendita. Vanno bene anche se lette con una lettera sbagliata.
+- Per cambiarle, aggiungi in `/etc/shutapp-tv/config.json` una riga come `"ad_words": ["pubblicita", "promo", "acquisti"]` (una parola per voce, senza accenti). Vale per tutte le TV.
+- Il muto resta finché vede una scritta e per i secondi scelti dopo l'ultima: così copre anche gli spot che seguono, dove la scritta compare solo all'inizio.
 
 ### Screenshot per insegnare nuove pubblicità
 
@@ -174,7 +183,9 @@ sudo bash uninstall.sh --tutto
 | "Cerca TV" non trova niente | TV accesa? Stessa rete del Pi? **LG Connect Apps** attivo sulla TV? |
 | La TV resta "Non raggiungibile" | Accendi la TV. Se ha cambiato indirizzo, shutApp la ritrova da solo entro 5 minuti |
 | "Abbinamento da rifare" | Premi **Abbina di nuovo** e scrivi il PIN |
-| Il muto non si toglie su un canale | Premi **Reimpara questo canale**; se succede spesso, spegni l'opzione "Canali TV" |
+| Il muto non si toglie su un canale | Premi **Reimpara questo canale**; se succede spesso, spegni l'opzione "Canali TV: logo" |
+| Nella scheda della TV compare "scritte: Tesseract non installato" | Sul Pi: `sudo apt install tesseract-ocr` |
+| Col muto per le scritte, il programma riparte muto troppo a lungo | Abbassa i "secondi di muto dopo l'ultima scritta" |
 | La pagina non si apre | Sul Pi: `sudo systemctl status shutapp-tv` e `journalctl -u shutapp-tv -n 50` |
 
 ## Dove sono i file
@@ -187,7 +198,7 @@ sudo bash uninstall.sh --tutto
 
 ## Per chi sviluppa
 
-- Codice in `shutapp_tv/`: `ssap.py` (TV LG), `detectors.py` (riconoscitori), `guard.py` (guardiano di una TV), `service.py` (più TV), `store.py` (file), `web.py` e `static/index.html` (pagina), `cli.py` (comandi).
+- Codice in `shutapp_tv/`: `ssap.py` (TV LG), `detectors.py` (riconoscitori), `adtext.py` (scritte di pubblicità con Tesseract), `guard.py` (guardiano di una TV), `service.py` (più TV), `store.py` (file), `web.py` e `static/index.html` (pagina), `cli.py` (comandi).
 - Test: `python -m unittest discover -s tests`.
 - Sul PC si può provare senza installare: imposta le variabili `SHUTAPP_CONFIG` e `SHUTAPP_DATA` su una cartella di prova e usa `python run.py <comando>`.
 - Il pacchetto per il Pi si rifà da PowerShell, nella cartella del progetto, con:
@@ -197,4 +208,4 @@ sudo bash uninstall.sh --tutto
   ```
 
 - Storia e decisioni del progetto: `HANDOFF.md`.
-- La cartella `shutapp_music/` è un progetto a parte: l'app Android (ex ADdio) che silenzia le pubblicità di Spotify sul telefono. Non serve al Raspberry Pi e non entra nel pacchetto.
+- La cartella `shutapp_music/` è un progetto a parte: l'app Android **shutApp Music** (ex ADdio) che silenzia le pubblicità di Spotify sul telefono. Non serve al Raspberry Pi e non entra nel pacchetto. Si apre in Android Studio con **File → Open → `shutapp_music`** (progetto Gradle) e si installa sul telefono con il pulsante ▶ Run.

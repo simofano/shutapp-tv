@@ -25,7 +25,7 @@ import urllib.request
 from typing import List, Optional
 
 from . import __version__, ssap
-from .guard import Options
+from .guard import INT_OPTIONS, Options
 from .store import Store
 
 BOOL_TRUE = ("1", "si", "sì", "s", "yes", "y", "true", "on", "acceso")
@@ -203,7 +203,7 @@ def cmd_screenshot(store: Store, args) -> int:
 
 
 def _parse_value(name: str, value: str):
-    if name == "low_volume_level":
+    if name in INT_OPTIONS:
         return int(value)
     v = value.strip().lower()
     if v in BOOL_TRUE:

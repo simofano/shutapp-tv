@@ -1,7 +1,8 @@
 """Configurazione e dati per TV.
 
 - /etc/shutapp-tv/config.json: porta web, opzioni comuni, lista delle TV
-  (ognuna con marca, IP, UUID, nome ed eventuali opzioni proprie).
+  (ognuna con marca, IP, UUID, nome ed eventuali opzioni proprie) e, se si
+  vuole cambiarlo, l'elenco "ad_words" delle scritte di pubblicità.
 - /var/lib/shutapp-tv/<id-tv>/: chiave di abbinamento e loghi imparati.
 
 Le cartelle si possono cambiare con le variabili SHUTAPP_CONFIG e SHUTAPP_DATA
@@ -19,6 +20,7 @@ import shutil
 import threading
 from typing import List, Optional
 
+from .adtext import DEFAULT_WORDS
 from .detectors import SavedLogo
 from .guard import LogoStore, Options
 
@@ -98,6 +100,16 @@ class Store:
     @property
     def web_port(self) -> int:
         return int(self._cfg.get("web_port", DEFAULT_PORT))
+
+    def ad_words(self) -> List[str]:
+        """Parole delle scritte di pubblicità: "ad_words" in config.json, se c'è."""
+        with self._lock:
+            words = self._cfg.get("ad_words")
+        if isinstance(words, list):
+            words = [str(w) for w in words if str(w).strip()]
+            if words:
+                return words
+        return list(DEFAULT_WORDS)
 
     def common_options(self) -> Options:
         with self._lock:

@@ -87,6 +87,14 @@ class StoreTest(TempStoreCase):
         self.assertEqual(len(self.store.list_tvs()), 1)
         self.assertFalse(self.store.reload())        # niente di nuovo
 
+    def test_parole_delle_scritte(self):
+        self.assertIn("pubblicita", self.store.ad_words())
+        os.makedirs(os.path.dirname(self.cfg), exist_ok=True)
+        with open(self.cfg, "w", encoding="utf-8") as f:
+            json.dump({"ad_words": ["acquisti", " "]}, f)
+        self.store.reload(force=True)
+        self.assertEqual(self.store.ad_words(), ["acquisti"])
+
     def test_config_rovinata(self):
         os.makedirs(os.path.dirname(self.cfg), exist_ok=True)
         with open(self.cfg, "w") as f:

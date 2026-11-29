@@ -3,6 +3,8 @@
 Porting di TvGuard.java più le regole decise il 28/11/2026 (vedi HANDOFF.md):
 messaggio sulla TV, schermo nero ritardato, volume basso invece del muto,
 3 loghi per canale. Ogni TV ha il suo Guard in un thread separato.
+Sui canali, oltre al logo, si possono cercare le scritte "PUBBLICITÀ" o
+"Promo" negli angoli (adtext.py, aggiunto il 29/11/2026).
 """
 
 from __future__ import annotations
@@ -11,9 +13,9 @@ import logging
 import threading
 import time
 from dataclasses import asdict, dataclass, fields
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence
 
-from . import detectors
+from . import adtext, detectors
 from .ssap import APP_DISNEY, APP_LIVETV, APP_NETFLIX, APP_PRIME, PairingError
 
 log = logging.getLogger("shutapp.guard")
@@ -35,7 +37,9 @@ class Options:
     netflix: bool = True
     prime: bool = True
     disney: bool = True
-    live: bool = True
+    live: bool = True               # canali: logo che sparisce
+    live_text: bool = False         # canali: scritte "PUBBLICITÀ", "Promo"…
+    text_hold: int = 25             # secondi di muto dopo l'ultima scritta vista
     blank: bool = False             # schermo nero durante gli spot
     toasts: bool = True             # messaggio a comparsa a inizio spot
     toast_end: bool = False         # messaggio anche a fine spot
@@ -50,14 +54,20 @@ class Options:
         for layer in layers:
             for k, v in (layer or {}).items():
                 if k in names:
-                    setattr(o, k, int(v) if k == "low_volume_level" else bool(v))
+                    setattr(o, k, int(v) if k in INT_OPTIONS else bool(v))
         return o
 
     def to_dict(self) -> dict:
         return asdict(self)
 
+    def any_live(self) -> bool:
+        return self.live or self.live_text
+
     def anything_on(self) -> bool:
-        return self.live or any(getattr(self, opt) for opt, _, _ in STREAMING.values())
+        return self.any_live() or any(getattr(self, opt) for opt, _, _ in STREAMING.values())
+
+
+INT_OPTIONS = ("low_volume_level", "text_hold")
 
 
 @dataclass
@@ -95,16 +105,22 @@ class Guard:
     metodi foreground_app, current_channel, screenshot, set_mute, get_mute,
     get_volume, set_volume, screen_off, screen_on, toast, close.
     options(): opzioni correnti, rilette a ogni giro.
+    words(): parole delle scritte di pubblicità (elenco modificabile).
+    read_text(img, words): parole trovate nello screenshot (di base adtext.ad_words).
     """
 
     def __init__(self, name: str, connect: Callable[[], object],
                  options: Callable[[], Options], logos: Optional[LogoStore] = None,
                  timing: Optional[Timing] = None,
                  clock: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time) -> None:
+                 wall: Callable[[], float] = time.time,
+                 words: Callable[[], Sequence[str]] = lambda: adtext.DEFAULT_WORDS,
+                 read_text: Callable[..., List[str]] = adtext.ad_words) -> None:
         self.name = name
         self._connect = connect
         self._options = options
+        self._words = words
+        self._read_text = read_text
         self.logos = logos or LogoStore()
         self.t = timing or Timing()
         self.clock, self.wall = clock, wall
@@ -124,6 +140,9 @@ class Guard:
         self.watch: Optional[detectors.ChannelWatch] = None
         self.last_channel_check = -1e18
         self.last_flush = 0.0
+        # scritte di pubblicità
+        self.text_seen_at: Optional[float] = None
+        self.text_words: List[str] = []
         self._relearn = False
         self._forget = False
 
@@ -235,7 +254,7 @@ class Guard:
                              app=app, service=label)
             return self.t.netflix
 
-        if app == APP_LIVETV and opts.live:
+        if app == APP_LIVETV and opts.any_live():
             return self._live(opts)
 
         self._leave_live()
@@ -257,6 +276,7 @@ class Guard:
                 self._flush_logos(force=True)
                 self.channel = ch
                 self.watch = detectors.ChannelWatch(self.logos.load(ch), now=self.wall())
+                self.text_seen_at, self.text_words = None, []
                 log.info("%s: canale %s, %d loghi salvati", self.name, ch, len(self.watch.logos))
 
         if self._relearn:
@@ -265,34 +285,68 @@ class Guard:
             self.logos.save(self.channel, [])
             self.watch = detectors.ChannelWatch([], now=self.wall())
         img = detectors.open_image(tv.screenshot())
-        edges, sig = detectors.frame_features(img)
-        v = self.watch.step(edges, sig, self.wall())
-        if v.event:
-            log.info("%s: canale %s, evento logo: %s", self.name, self.channel, v.event)
-        if v.save_now or v.event in ("confirmed", "timeout"):
-            self._flush_logos(force=True)
-        else:
-            self._flush_logos()
-        self._set_ad(v.ad, opts)
 
-        if v.learning and not self.watch.logos:
+        v = None
+        if opts.live:
+            edges, sig = detectors.frame_features(img)
+            v = self.watch.step(edges, sig, self.wall())
+            if v.event:
+                log.info("%s: canale %s, evento logo: %s", self.name, self.channel, v.event)
+            if v.save_now or v.event in ("confirmed", "timeout"):
+                self._flush_logos(force=True)
+            else:
+                self._flush_logos()
+        text_ad, text_error = False, None
+        if opts.live_text:
+            text_ad, text_error = self._text_check(img, opts)
+        logo_ad = bool(v and v.ad)
+        self._set_ad(logo_ad or text_ad, opts)
+
+        extra = {"app": APP_LIVETV, "channel": self.channel}
+        if text_ad:
+            state, msg = "live_ad", "PUBBLICITÀ (scritta «%s»)" % ", ".join(self.text_words)
+        elif v is not None and v.learning and not self.watch.logos:
             state, msg = "learning", "imparo il logo (%d fotogrammi)" % v.frames
-        elif v.ad:
+        elif logo_ad:
             state, msg = "live_ad", "PUBBLICITÀ"
         else:
             state, msg = "live", "programma"
-            if v.learning:
+            if v is not None and v.learning:
                 msg += ", ricontrollo il logo"
-        self._set_status(state, "Canale %s: %s (logo %d%%)" % (self.channel, msg, v.score),
-                         app=APP_LIVETV, channel=self.channel, score=v.score,
-                         logos=len(self.watch.logos), learning=v.learning, armed=v.armed)
+        if v is not None:
+            msg += " (logo %d%%)" % v.score
+            extra.update(score=v.score, logos=len(self.watch.logos), learning=v.learning, armed=v.armed)
+        if text_error:
+            msg += " · scritte: %s" % text_error
+            extra["text_error"] = text_error
+        self._set_status(state, "Canale %s: %s" % (self.channel, msg), **extra)
         return self.t.live
+
+    def _text_check(self, img, opts: Options):
+        """Cerca le scritte di pubblicità. Il muto resta per `text_hold` secondi
+        dopo l'ultima scritta vista: su Frisbee la scritta compare solo
+        all'inizio di ogni spot. Restituisce (pubblicità?, errore)."""
+        now = self.clock()
+        error = None
+        try:
+            found = self._read_text(img, self._words())
+        except adtext.TextUnavailable as e:
+            found, error = [], str(e)
+        if found:
+            if self.text_seen_at is None:
+                log.info("%s: canale %s, scritta di pubblicità: %s", self.name, self.channel, ", ".join(found))
+            self.text_seen_at, self.text_words = now, found
+        active = self.text_seen_at is not None and now - self.text_seen_at < max(0, opts.text_hold)
+        if not active:
+            self.text_seen_at, self.text_words = None, []
+        return active, error
 
     def _leave_live(self) -> None:
         if self.watch is not None:
             self._flush_logos(force=True)
         self.channel = None
         self.watch = None
+        self.text_seen_at, self.text_words = None, []
 
     # ---------- azioni sulla TV ----------
 
@@ -378,6 +432,7 @@ class Guard:
         self._forget_flags()
         self.channel = None
         self.watch = None
+        self.text_seen_at, self.text_words = None, []
 
     def _disconnect(self) -> None:
         if self.tv is not None:

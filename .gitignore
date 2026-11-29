@@ -5,8 +5,11 @@ __pycache__/
 # Pacchetto per il Raspberry Pi (si rifà con pacchetto.ps1)
 dist/
 
-# App Android (shutapp_music): file generati e chiavi di firma
+# App Android (shutapp_music): file generati, Gradle e chiavi di firma
 shutapp_music/build/
+shutapp_music/.gradle/
+shutapp_music/.kotlin/
+local.properties
 *.apk
 *.keystore
 
