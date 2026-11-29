@@ -82,12 +82,24 @@ class RealShotsTest(unittest.TestCase):
                      "live_cartoonito.png"):
             self.assertEqual(adtext.ad_words(shot(name)), [], name)
 
+    def test_libreria_come_programma(self):
+        """Tesseract tenuto caricato legge come il programma avviato ogni volta."""
+        for name in ("frisbee_pubblicita.jpg", "frisbee_pubblicita_scuro.jpg", "frisbee_promo.jpg",
+                     "frisbee_cartone.jpg", "frisbee_spot.jpg"):
+            corners = adtext.corners_image(shot(name))
+            self.assertEqual(adtext.find_words(adtext.read_text(corners)),
+                             adtext.find_words(adtext.run_tesseract(corners)), name)
+
     def test_velocita(self):
         img = shot("frisbee_cartone.jpg")
+        adtext.ad_words(img)                     # la prima volta carica Tesseract
+        n = 5
         t = time.perf_counter()
-        adtext.ad_words(img)
-        ms = (time.perf_counter() - t) * 1000
-        print("\n  lettura delle scritte: %.0f ms su questo computer" % ms)
+        for _ in range(n):
+            adtext.ad_words(img)
+        ms = (time.perf_counter() - t) * 1000 / n
+        print("\n  lettura delle scritte: %.0f ms su questo computer (Tesseract: %s)"
+              % (ms, adtext.engine_name()))
         self.assertLess(ms, 8000)
 
 

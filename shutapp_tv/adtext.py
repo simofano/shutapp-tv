@@ -5,22 +5,36 @@ Frisbee mostra "PUBBLICITÀ" in alto a destra all'inizio di ogni spot e
 "Promo" durante le autopromozioni. Qui si leggono i quattro angoli dello
 screenshot con Tesseract (programma di OCR, pacchetto `tesseract-ocr`).
 
-Per spendere poco sul Raspberry Pi: un solo avvio di Tesseract per
-screenshot, con gli angoli messi uno sotto l'altro, e solo gli angoli che
-possono contenere una scritta chiara (né troppo scuri né troppo chiari).
+Per spendere poco sul Raspberry Pi: gli angoli messi uno sotto l'altro in
+una sola immagine, e solo quelli che possono contenere una scritta chiara
+(né troppo scuri né troppo chiari).
+
+Tesseract si tiene caricato (la sua libreria C, via ctypes): avviare il
+programma a ogni screenshot costa quasi tutto il tempo (sul Pi 3 circa
+1,8 s a lettura, 29/11/2026). La libreria si prova prima in un processo a
+parte: se lì va in errore grave, si usa il programma `tesseract` come prima,
+e il servizio non cade.
 """
 
 from __future__ import annotations
 
+import atexit
+import ctypes
+import ctypes.util
 import difflib
 import io
+import logging
 import os
 import shutil
 import subprocess
+import sys
+import threading
 import unicodedata
 from typing import Iterable, List, Optional, Sequence, Tuple
 
 from PIL import Image
+
+log = logging.getLogger("shutapp.adtext")
 
 # Angoli dello screenshot 960×540: (sinistra, alto, destra, basso).
 REGIONS: Tuple[Tuple[int, int, int, int], ...] = (
@@ -43,11 +57,148 @@ DEFAULT_WORDS: Tuple[str, ...] = (
 )
 SIMILAR = 0.8          # parole lette male: "PUBEBLICULA" vale "pubblicita"
 
-WINDOWS_PATH = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+WINDOWS_DIR = r"C:\Program Files\Tesseract-OCR"
+WINDOWS_PATH = os.path.join(WINDOWS_DIR, "tesseract.exe")
+PSM_SPARSE = 11        # "testo sparso": scritte sparse in un'immagine
 
 
 class TextUnavailable(Exception):
     """Tesseract manca o non funziona."""
+
+
+# ----------------------------------------------------------------------
+# Tesseract tenuto caricato (libreria C via ctypes)
+# ----------------------------------------------------------------------
+
+class TessLib:
+    """Una istanza di Tesseract già pronta. Non va usata da due thread insieme."""
+
+    def __init__(self, lib: ctypes.CDLL, api: int) -> None:
+        self._lib, self._api = lib, api
+
+    @classmethod
+    def open(cls) -> "TessLib":
+        lib, datapath = _load_library()
+        lib.TessBaseAPICreate.restype = ctypes.c_void_p
+        lib.TessBaseAPIInit3.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+        lib.TessBaseAPISetVariable.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+        lib.TessBaseAPISetPageSegMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        lib.TessBaseAPISetImage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int,
+                                            ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        lib.TessBaseAPIGetUTF8Text.argtypes = [ctypes.c_void_p]
+        lib.TessBaseAPIGetUTF8Text.restype = ctypes.c_void_p
+        lib.TessDeleteText.argtypes = [ctypes.c_void_p]
+        lib.TessBaseAPIEnd.argtypes = [ctypes.c_void_p]
+        lib.TessBaseAPIDelete.argtypes = [ctypes.c_void_p]
+        api = lib.TessBaseAPICreate()
+        if not api:
+            raise TextUnavailable("Tesseract: libreria non avviata")
+        if lib.TessBaseAPIInit3(api, datapath, b"eng") != 0:
+            lib.TessBaseAPIDelete(api)
+            raise TextUnavailable("Tesseract: lingua inglese (eng) non trovata")
+        # niente messaggi "Estimating resolution…" nel registro
+        lib.TessBaseAPISetVariable(api, b"debug_file", os.devnull.encode())
+        lib.TessBaseAPISetPageSegMode(api, PSM_SPARSE)
+        return cls(lib, api)
+
+    def read(self, gray: Image.Image) -> str:
+        g = gray.convert("L")
+        self._lib.TessBaseAPISetImage(self._api, g.tobytes(), g.width, g.height, 1, g.width)
+        p = self._lib.TessBaseAPIGetUTF8Text(self._api)
+        if not p:
+            return ""
+        try:
+            return ctypes.string_at(p).decode("utf-8", "replace")
+        finally:
+            self._lib.TessDeleteText(p)
+
+    def close(self) -> None:
+        if self._api:
+            self._lib.TessBaseAPIEnd(self._api)
+            self._lib.TessBaseAPIDelete(self._api)
+            self._api = None
+
+
+_dll_dirs: list = []
+
+
+def _load_library() -> Tuple[ctypes.CDLL, Optional[bytes]]:
+    """Carica libtesseract. Restituisce la libreria e la cartella dei dati
+    (None = quella predefinita, es. /usr/share/tesseract-ocr/…/tessdata)."""
+    if os.name == "nt":
+        if not os.path.isdir(WINDOWS_DIR):
+            raise TextUnavailable("Tesseract non installato")
+        if hasattr(os, "add_dll_directory") and not _dll_dirs:
+            _dll_dirs.append(os.add_dll_directory(WINDOWS_DIR))
+        for name in sorted(os.listdir(WINDOWS_DIR), reverse=True):
+            if name.startswith("libtesseract") and name.endswith(".dll"):
+                lib = ctypes.CDLL(os.path.join(WINDOWS_DIR, name))
+                return lib, os.path.join(WINDOWS_DIR, "tessdata").encode()
+        raise TextUnavailable("libreria di Tesseract non trovata")
+    names = [ctypes.util.find_library("tesseract"), "libtesseract.so.5", "libtesseract.so.4"]
+    for name in names:
+        if not name:
+            continue
+        try:
+            return ctypes.CDLL(name), None
+        except OSError:
+            continue
+    raise TextUnavailable("libreria di Tesseract non trovata")
+
+
+def _probe() -> None:
+    """Eseguita in un processo a parte da `_library_is_safe`."""
+    t = TessLib.open()
+    t.read(Image.new("L", (64, 32), 255))
+    t.close()
+    print("OK")
+
+
+def _library_is_safe() -> bool:
+    """Prova la libreria in un processo separato: alcune versioni 4.x di
+    Tesseract chiudono di colpo il programma se la lingua di sistema non è "C"."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = "import sys; sys.path.insert(0, %r); from shutapp_tv import adtext; adtext._probe()" % root
+    try:
+        r = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        log.info("libreria di Tesseract non provata: %s", e)
+        return False
+    if r.returncode == 0 and b"OK" in r.stdout:
+        return True
+    err = r.stderr.decode("utf-8", "replace").strip().splitlines()
+    log.info("libreria di Tesseract non usabile (%s): uso il programma tesseract",
+             err[-1] if err else "codice %d" % r.returncode)
+    return False
+
+
+_engine_lock = threading.Lock()
+_engine: object = None      # None = da decidere, False = programma, TessLib = libreria
+USE_LIBRARY = True
+
+
+def _get_engine() -> Optional[TessLib]:
+    """La libreria già caricata, oppure None (si usa il programma). Chiamare col lock."""
+    global _engine
+    if _engine is None:
+        _engine = False
+        if USE_LIBRARY:
+            try:
+                if _library_is_safe():
+                    _engine = TessLib.open()
+                    atexit.register(_engine.close)
+                    log.info("Tesseract caricato una volta sola (libreria)")
+            except (OSError, AttributeError, TextUnavailable) as e:
+                log.info("libreria di Tesseract non usabile (%s): uso il programma tesseract", e)
+                _engine = False
+    return _engine or None
+
+
+def engine_name() -> str:
+    """Come si legge: "libreria" o "programma" (per i test e la diagnosi)."""
+    with _engine_lock:
+        return "libreria" if _get_engine() else "programma"
 
 
 def find_tesseract() -> Optional[str]:
@@ -143,4 +294,15 @@ def ad_words(img: Image.Image, words: Sequence[str] = DEFAULT_WORDS,
     corners = corners_image(img)
     if corners is None:
         return []
-    return find_words(run_tesseract(corners, exe), words)
+    return find_words(read_text(corners, exe), words)
+
+
+def read_text(img: Image.Image, exe: Optional[str] = None) -> str:
+    """Testo dell'immagine: con la libreria già caricata se si può,
+    altrimenti avviando il programma (o sempre il programma se c'è `exe`)."""
+    if exe is None:
+        with _engine_lock:
+            engine = _get_engine()
+            if engine is not None:
+                return engine.read(img)
+    return run_tesseract(img, exe)

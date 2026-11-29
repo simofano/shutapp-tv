@@ -73,7 +73,8 @@ INT_OPTIONS = ("low_volume_level", "text_hold")
 @dataclass
 class Timing:
     netflix: float = 1.5
-    live: float = 2.5
+    live: float = 2.5               # canali: controllo del logo
+    live_text: float = 0.5          # canali con le scritte: pausa tra i controlli
     idle: float = 4.0
     channel_check: float = 8.0
     blank_delay: float = 3.0        # dopo il messaggio, poi schermo nero
@@ -140,6 +141,8 @@ class Guard:
         self.watch: Optional[detectors.ChannelWatch] = None
         self.last_channel_check = -1e18
         self.last_flush = 0.0
+        self.last_logo_step = -1e18
+        self.last_verdict: Optional[detectors.Verdict] = None
         # scritte di pubblicità
         self.text_seen_at: Optional[float] = None
         self.text_words: List[str] = []
@@ -277,6 +280,7 @@ class Guard:
                 self.channel = ch
                 self.watch = detectors.ChannelWatch(self.logos.load(ch), now=self.wall())
                 self.text_seen_at, self.text_words = None, []
+                self.last_logo_step, self.last_verdict = -1e18, None
                 log.info("%s: canale %s, %d loghi salvati", self.name, ch, len(self.watch.logos))
 
         if self._relearn:
@@ -284,12 +288,21 @@ class Guard:
             self._restore(opts, end_toast=False)
             self.logos.save(self.channel, [])
             self.watch = detectors.ChannelWatch([], now=self.wall())
+            self.last_logo_step, self.last_verdict = -1e18, None
         img = detectors.open_image(tv.screenshot())
 
+        # Con le scritte i controlli sono più fitti (una scritta può durare
+        # 2 s), ma il logo si guarda sempre ogni `t.live` secondi: le sue
+        # regole (fotogrammi da imparare, controlli senza logo) restano uguali.
         v = None
-        if opts.live:
+        if not opts.live:
+            self.last_verdict = None
+        elif now - self.last_logo_step < self.t.live and self.last_verdict is not None:
+            v = self.last_verdict
+        else:
+            self.last_logo_step = now
             edges, sig = detectors.frame_features(img)
-            v = self.watch.step(edges, sig, self.wall())
+            v = self.last_verdict = self.watch.step(edges, sig, self.wall())
             if v.event:
                 log.info("%s: canale %s, evento logo: %s", self.name, self.channel, v.event)
             if v.save_now or v.event in ("confirmed", "timeout"):
@@ -320,7 +333,7 @@ class Guard:
             msg += " · scritte: %s" % text_error
             extra["text_error"] = text_error
         self._set_status(state, "Canale %s: %s" % (self.channel, msg), **extra)
-        return self.t.live
+        return self.t.live_text if opts.live_text else self.t.live
 
     def _text_check(self, img, opts: Options):
         """Cerca le scritte di pubblicità. Il muto resta per `text_hold` secondi

@@ -396,19 +396,33 @@ class TextGuardTest(unittest.TestCase):
         self.assertEqual(st["state"], "live_ad")
         self.assertIn("«pubblicita»", st["message"])
         self.assertNotIn("score", st)                  # logo spento
+        seen = self.clock()
         self.text = []                                  # la scritta sparisce: il muto resta
-        for _ in range(8):                              # 8 × 2,5 s = 20 s
+        while self.clock() - seen < 20:
             self.tick()
             self.assertTrue(self.tv.muted)
         self.text = ["promo"]                           # nuovo spot: la tenuta riparte
         self.tick()
+        seen = self.clock() - 0.5                       # vista nel giro appena fatto
         self.text = []
-        for _ in range(9):
+        while self.clock() - seen < 24.5:
             self.tick()
-        self.assertTrue(self.tv.muted)
-        self.tick()                                     # 25 s senza scritte
+            self.assertTrue(self.tv.muted)
+        self.tick()
+        self.tick()                                     # passati 25 s senza scritte
         self.assertFalse(self.tv.muted)
         self.assertEqual(self.gd.status()["state"], "live")
+
+    def test_controlli_fitti_ma_logo_ogni_2_5_s(self):
+        self.make(live=True, live_text=True)
+        self.assertEqual(self.gd.tick(), 0.5)           # pausa breve con le scritte
+        start = self.clock()
+        while self.clock() - start < 10:
+            self.tick()
+        self.assertGreaterEqual(self.calls, 20)          # scritte lette a ogni giro
+        self.assertLessEqual(self.gd.last_verdict.frames, 6)   # logo: circa 10 s / 2,5 s
+        self.make(live=True, live_text=False)
+        self.assertEqual(self.gd.tick(), 2.5)            # senza scritte, come prima
 
     def test_cambio_canale_toglie_il_muto(self):
         self.make(live=False, live_text=True)

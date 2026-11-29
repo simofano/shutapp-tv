@@ -129,6 +129,7 @@ Su alcuni canali il logo resta anche durante gli spot (es. Cartoonito, Frisbee),
 - Parole cercate: pubblicità, promo (anche promozione, promozionale), telepromozione, pubbliredazionale, televendita. Vanno bene anche se lette con una lettera sbagliata.
 - Per cambiarle, aggiungi in `/etc/shutapp-tv/config.json` una riga come `"ad_words": ["pubblicita", "promo", "acquisti"]` (una parola per voce, senza accenti). Vale per tutte le TV.
 - Il muto resta finché vede una scritta e per i secondi scelti dopo l'ultima: così copre anche gli spot che seguono, dove la scritta compare solo all'inizio.
+- Con questa opzione attiva shutApp guarda lo schermo circa **ogni secondo**, perché su alcuni canali la scritta dura solo 2 secondi. Il logo si controlla comunque ogni 2,5 secondi, come prima.
 
 ### Screenshot per insegnare nuove pubblicità
 
