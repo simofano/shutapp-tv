@@ -222,4 +222,4 @@ sudo bash uninstall.sh --tutto
   ```
 
 - Storia e decisioni del progetto: `HANDOFF.md`.
-- La cartella `shutapp_music/` è un progetto a parte: l'app Android **shutApp Music** (ex ADdio) che silenzia le pubblicità di Spotify sul telefono. Non serve al Raspberry Pi e non entra nel pacchetto. Si apre in Android Studio con **File → Open → `shutapp_music`** (progetto Gradle) e si installa sul telefono con il pulsante ▶ Run.
+- L'app Android **shutApp Music** (ex ADdio), che silenzia le pubblicità di Spotify sul telefono, è un progetto a parte, nel repository `shutapp-music`.
