@@ -48,6 +48,20 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(adtext.find_words("PUBBLICITÀ", ["acquisti"]), [])
 
 
+class TimerTextTest(unittest.TestCase):
+
+    def test_tempi(self):
+        self.assertEqual(adtext.parse_seconds("Ad 0:18"), 18)
+        self.assertEqual(adtext.parse_seconds("Pubblicita |  | 0:26 |  | �"), 26)
+        self.assertEqual(adtext.parse_seconds("| Pubblicita 09 |"), 9)
+        self.assertEqual(adtext.parse_seconds("Ad 1 of 2 1:05"), 65)
+        self.assertEqual(adtext.parse_seconds("Pubblicità 1 di 2 45"), 45)
+
+    def test_niente_tempo(self):
+        for text in ("", "Pubblicita", "Ad", "HD"):
+            self.assertIsNone(adtext.parse_seconds(text), text)
+
+
 class CornersTest(unittest.TestCase):
 
     def test_angoli_buio_e_chiaro_saltati(self):
@@ -81,6 +95,14 @@ class RealShotsTest(unittest.TestCase):
         for name in ("frisbee_cartone.jpg", "frisbee_cartone_chiaro.jpg", "frisbee_spot.jpg",
                      "live_cartoonito.png"):
             self.assertEqual(adtext.ad_words(shot(name)), [], name)
+
+    def test_tempo_della_pubblicita(self):
+        """Screenshot veri di Netflix, Prime Video e Disney+ (28/11/2026)."""
+        for name, secs in (("prime_ad.jpg", 18), ("prime_ad_comandi.jpg", 31), ("netflix_ad.png", 9),
+                           ("disney_ad_inizio.jpg", 26), ("disney_ad_fine.jpg", 1)):
+            self.assertEqual(adtext.ad_seconds(shot(name)), secs, name)
+        for name in ("prime_film.jpg", "netflix_film.jpg", "disney_film.jpg", "disney_film_comandi.jpg"):
+            self.assertIsNone(adtext.ad_seconds(shot(name)), name)
 
     def test_libreria_come_programma(self):
         """Tesseract tenuto caricato legge come il programma avviato ogni volta."""

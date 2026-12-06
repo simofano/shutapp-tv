@@ -3,7 +3,8 @@
 - /etc/shutapp-tv/config.json: porta web, opzioni comuni, lista delle TV
   (ognuna con marca, IP, UUID, nome ed eventuali opzioni proprie) e, se si
   vuole cambiarlo, l'elenco "ad_words" delle scritte di pubblicità.
-- /var/lib/shutapp-tv/<id-tv>/: chiave di abbinamento e loghi imparati.
+- /var/lib/shutapp-tv/<id-tv>/: chiave di abbinamento, loghi imparati e,
+  solo mentre lo schermo è scuro, luce e contrasto di prima (picture.json).
 
 Le cartelle si possono cambiare con le variabili SHUTAPP_CONFIG e SHUTAPP_DATA
 (usate nei test e per provare sul PC). Scritture atomiche (file temporaneo +
@@ -22,7 +23,7 @@ from typing import List, Optional
 
 from .adtext import DEFAULT_WORDS
 from .detectors import SavedLogo
-from .guard import LogoStore, Options
+from .guard import LogoStore, Options, PictureMemory
 
 DEFAULT_CONFIG = "/etc/shutapp-tv/config.json"
 DEFAULT_DATA = "/var/lib/shutapp-tv"
@@ -224,6 +225,9 @@ class Store:
     def logo_store(self, tv_id: str) -> "FileLogoStore":
         return FileLogoStore(os.path.join(self.tv_dir(tv_id), "logos.json"))
 
+    def picture_memory(self, tv_id: str) -> "FilePictureMemory":
+        return FilePictureMemory(os.path.join(self.tv_dir(tv_id), "picture.json"))
+
     def request_forget_logos(self, tv_id: Optional[str] = None) -> List[str]:
         """Chiede al servizio di dimenticare i loghi (di una TV o di tutte).
 
@@ -283,3 +287,26 @@ class FileLogoStore(LogoStore):
     def _write(self) -> None:
         out = {ch: [lg.to_dict() for lg in logos] for ch, logos in self.data.items()}
         _atomic_write(self.path, json.dumps(out))
+
+
+class FilePictureMemory(PictureMemory):
+    """Luce e contrasto di prima dello schermo scuro, su file: {"backlight": "25", ...}.
+    Il file c'è solo mentre lo schermo è scuro (o se rimetterli non è riuscito)."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__()
+        self.path = path
+        raw = _read_json(path, None)
+        if isinstance(raw, dict) and raw:
+            self.data = raw
+
+    def save(self, values: dict) -> None:
+        _atomic_write(self.path, json.dumps(values))
+        super().save(values)
+
+    def clear(self) -> None:
+        super().clear()
+        try:
+            os.remove(self.path)
+        except FileNotFoundError:
+            pass

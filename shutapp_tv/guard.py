@@ -5,11 +5,20 @@ messaggio sulla TV, schermo nero ritardato, volume basso invece del muto,
 3 loghi per canale. Ogni TV ha il suo Guard in un thread separato.
 Sui canali, oltre al logo, si possono cercare le scritte "PUBBLICITÀ" o
 "Promo" negli angoli (adtext.py, aggiunto il 29/11/2026).
+
+Schermo scuro (05/12/2026), solo sulle app di streaming: a inizio spot si
+legge quanto manca ("Ad 0:18"), si abbassano retroilluminazione, contrasto
+e luminosità (questa dal 06/12/2026), poi si aspetta la fine del conto
+alla rovescia senza screenshot (con il
+contrasto basso gli screenshot sono troppo scuri per i riconoscitori). Poi
+si rimette la luce e si ricontrolla. I valori di prima si salvano su file,
+così si rimettono anche dopo un riavvio del Pi.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from dataclasses import asdict, dataclass, fields
@@ -30,6 +39,13 @@ STREAMING = {
     APP_DISNEY: ("disney", "Disney+", detectors.disney_ad),
 }
 
+# Schermo scuro: luce del pannello (LCD / OLED) a 0, contrasto e luminosità bassi.
+LIGHT_KEYS = ("backlight", "oledLight")
+DIM_KEYS = LIGHT_KEYS + ("contrast", "brightness")
+TIMER_MIN = 5          # meno di così non vale la pena scurire
+TIMER_MAX = 300        # più di 5 minuti: lettura sbagliata
+TIMER_TOLERANCE = 3.0  # secondi di differenza ammessi tra due letture
+
 
 @dataclass
 class Options:
@@ -41,6 +57,9 @@ class Options:
     live_text: bool = False         # canali: scritte "PUBBLICITÀ", "Promo"…
     text_hold: int = 25             # secondi di muto dopo l'ultima scritta vista
     blank: bool = False             # schermo nero durante gli spot
+    dim: bool = False               # schermo scuro con conto alla rovescia (streaming)
+    dim_level: int = 15             # contrasto durante lo schermo scuro (0–100)
+    dim_brightness: int = 25        # luminosità durante lo schermo scuro (0–100)
     toasts: bool = True             # messaggio a comparsa a inizio spot
     toast_end: bool = False         # messaggio anche a fine spot
     low_volume: bool = False        # volume basso invece del muto
@@ -67,7 +86,7 @@ class Options:
         return self.any_live() or any(getattr(self, opt) for opt, _, _ in STREAMING.values())
 
 
-INT_OPTIONS = ("low_volume_level", "text_hold")
+INT_OPTIONS = ("low_volume_level", "text_hold", "dim_level", "dim_brightness")
 
 
 @dataclass
@@ -78,6 +97,8 @@ class Timing:
     idle: float = 4.0
     channel_check: float = 8.0
     blank_delay: float = 3.0        # dopo il messaggio, poi schermo nero
+    dim_check: float = 2.0          # schermo scuro: controllo dell'app (senza screenshot)
+    after_dim: float = 1.5          # luce rimessa: attesa prima dello screenshot
     backoff_min: float = 5.0
     backoff_max: float = 60.0
     logo_flush: float = 600.0       # salva "ultima volta visto" ogni 10 minuti
@@ -99,15 +120,35 @@ class LogoStore:
         self.data.clear()
 
 
+class PictureMemory:
+    """Luce e contrasto di prima dello schermo scuro. In memoria; store.py
+    lo salva su file, così si rimettono anche dopo un riavvio."""
+
+    def __init__(self) -> None:
+        self.data: Optional[dict] = None
+
+    def load(self) -> Optional[dict]:
+        return dict(self.data) if self.data else None
+
+    def save(self, values: dict) -> None:
+        self.data = dict(values)
+
+    def clear(self) -> None:
+        self.data = None
+
+
 class Guard:
     """Guardiano di una TV.
 
     connect(): restituisce un oggetto TV collegato (es. ssap.LgTv) con i
     metodi foreground_app, current_channel, screenshot, set_mute, get_mute,
-    get_volume, set_volume, screen_off, screen_on, toast, close.
+    get_volume, set_volume, screen_off, screen_on, get_picture_settings,
+    set_picture_settings, toast, close.
     options(): opzioni correnti, rilette a ogni giro.
     words(): parole delle scritte di pubblicità (elenco modificabile).
     read_text(img, words): parole trovate nello screenshot (di base adtext.ad_words).
+    read_timer(img): secondi di pubblicità che mancano (di base adtext.ad_seconds).
+    picture: dove si tengono luce e contrasto di prima dello schermo scuro.
     """
 
     def __init__(self, name: str, connect: Callable[[], object],
@@ -116,12 +157,16 @@ class Guard:
                  clock: Callable[[], float] = time.monotonic,
                  wall: Callable[[], float] = time.time,
                  words: Callable[[], Sequence[str]] = lambda: adtext.DEFAULT_WORDS,
-                 read_text: Callable[..., List[str]] = adtext.ad_words) -> None:
+                 read_text: Callable[..., List[str]] = adtext.ad_words,
+                 read_timer: Callable[..., Optional[int]] = adtext.ad_seconds,
+                 picture: Optional[PictureMemory] = None) -> None:
         self.name = name
         self._connect = connect
         self._options = options
         self._words = words
         self._read_text = read_text
+        self._read_timer = read_timer
+        self.picture = picture or PictureMemory()
         self.logos = logos or LogoStore()
         self.t = timing or Timing()
         self.clock, self.wall = clock, wall
@@ -136,6 +181,12 @@ class Guard:
         self.saved_volume: Optional[int] = None
         self.lowered_to: Optional[int] = None
         self.blank_at: Optional[float] = None
+        # schermo scuro con conto alla rovescia
+        self.we_dimmed = False
+        self.dim_until: Optional[float] = None
+        self.dim_app: Optional[str] = None
+        self.dim_failed = False
+        self.timer_first: Optional[tuple] = None   # (ora dello screenshot, secondi letti)
         # canali
         self.channel: Optional[str] = None
         self.watch: Optional[detectors.ChannelWatch] = None
@@ -220,6 +271,9 @@ class Guard:
             if self.tv is None:
                 self.tv = self._connect()
                 log.info("%s: collegata", self.name)
+                if self.picture.load():
+                    # schermo scuro rimasto da prima (Pi riavviato, TV spenta, rete giù)
+                    self._undim()
             delay = self._cycle(opts)
             self.backoff = self.t.backoff_min
             return delay
@@ -249,9 +303,33 @@ class Guard:
         if stream is not None and getattr(opts, stream[0]):
             option, label, detect = stream
             self._leave_live()
+            now = self.clock()
+            if self.dim_until is not None:
+                if now < self.dim_until and app == self.dim_app and opts.dim:
+                    # conto alla rovescia: niente screenshot, solo il controllo dell'app
+                    left = self.dim_until - now
+                    self._set_status("streaming_ad", "%s: PUBBLICITÀ, schermo scuro ancora %d s"
+                                     % (label, math.ceil(left)), app=app, service=label,
+                                     dim_left=math.ceil(left))
+                    return max(0.2, min(self.t.dim_check, left))
+                # finito (o cambiata app/opzione): luce di nuovo, poi si ricontrolla
+                self.dim_until = self.dim_app = None
+                self._undim()
+                self._set_status("streaming_ad", "%s: fine del conto alla rovescia, ricontrollo"
+                                 % label, app=app, service=label)
+                return self.t.after_dim
             img = detectors.open_image(tv.screenshot())
             ad = detect(img)
             self._set_ad(ad, opts)
+            if ad and opts.dim:
+                self._timer_step(img, now, app, opts)
+            else:
+                self.timer_first = None
+            if self.dim_until is not None:
+                left = math.ceil(self.dim_until - now)
+                self._set_status("streaming_ad", "%s: PUBBLICITÀ, schermo scuro per %d s" % (label, left),
+                                 app=app, service=label, dim_left=left)
+                return max(0.2, min(self.t.dim_check, self.dim_until - self.clock()))
             self._set_status("streaming_ad" if ad else "streaming",
                              "%s: %s" % (label, "PUBBLICITÀ" if ad else "contenuto"),
                              app=app, service=label)
@@ -387,20 +465,24 @@ class Guard:
             if tv.get_mute() is not True:
                 tv.set_mute(True)
                 self.we_muted = True
-        if opts.blank:
+        if opts.blank and not opts.dim:
             if opts.toasts:
                 self.blank_at = self.clock() + self.t.blank_delay   # prima si legge il messaggio
             else:
                 self._screen_off()
 
     def _restore(self, opts: Options, end_toast: bool) -> None:
-        """Toglie muto, volume basso e schermo nero, ma solo se li abbiamo messi noi."""
+        """Toglie muto, volume basso, schermo nero e scuro, ma solo se li abbiamo messi noi."""
         was_ad = self.in_ad
         self.blank_at = None
+        self.dim_until = self.dim_app = self.timer_first = None
+        self.dim_failed = False
         tv = self.tv
         if tv is None:
             self._forget_flags()
             return
+        if self.we_dimmed or self.picture.load():
+            self._undim()
         if self.we_blanked:
             tv.screen_on()
             self.we_blanked = False
@@ -419,6 +501,73 @@ class Guard:
             if end_toast and opts.toasts and opts.toast_end:
                 self._toast(MSG_AD_END)
 
+    def _timer_step(self, img, shot_time: float, app: str, opts: Options) -> None:
+        """Legge quanto manca alla fine dello spot. Servono due letture che
+        tornano (la seconda ≈ la prima meno il tempo passato): una cifra letta
+        male lascerebbe lo schermo scuro sul film. Poi schermo scuro."""
+        if self.dim_failed or self.we_dimmed:
+            return
+        try:
+            secs = self._read_timer(img)
+        except Exception as e:  # noqa: BLE001 — senza Tesseract resta il solo muto
+            log.info("%s: tempo della pubblicità non letto: %s", self.name, e)
+            secs = None
+        if secs is None or not TIMER_MIN <= secs <= TIMER_MAX:
+            self.timer_first = None
+            return
+        prev, self.timer_first = self.timer_first, (shot_time, secs)
+        if prev is None:
+            return
+        expected = prev[1] - (shot_time - prev[0])
+        if abs(secs - expected) > TIMER_TOLERANCE:
+            log.info("%s: tempo della pubblicità incerto (%d s, atteso %.0f)", self.name, secs, expected)
+            return
+        if self._dim(opts):
+            self.dim_until = shot_time + secs
+            self.dim_app = app
+            self.timer_first = None
+            log.info("%s: schermo scuro per %d s", self.name, secs)
+
+    def _dim(self, opts: Options) -> bool:
+        """Abbassa luce e contrasto. Prima salva i valori di adesso, ma solo
+        se non ce ne sono già di salvati: quelli sono gli originali."""
+        tv = self.tv
+        try:
+            saved = self.picture.load()
+            if not saved:
+                now = tv.get_picture_settings(list(DIM_KEYS))
+                saved = {k: v for k, v in now.items() if k in DIM_KEYS}
+                if not saved:
+                    raise RuntimeError("la TV non dice luce e contrasto")
+                self.picture.save(saved)
+            target = {k: 0 for k in LIGHT_KEYS if k in saved}
+            if "contrast" in saved:
+                target["contrast"] = max(0, min(100, opts.dim_level))
+            if "brightness" in saved:
+                target["brightness"] = max(0, min(100, opts.dim_brightness))
+            tv.set_picture_settings(target)
+            self.we_dimmed = True
+            return True
+        except Exception as e:  # noqa: BLE001 — lo schermo scuro è facoltativo: resta il muto
+            log.info("%s: schermo scuro non riuscito: %s", self.name, e)
+            self.dim_failed = True
+            return False
+
+    def _undim(self) -> None:
+        """Rimette luce e contrasto salvati. Se non riesce, restano salvati e
+        si riprova al prossimo collegamento."""
+        self.we_dimmed = False
+        saved = self.picture.load()
+        if not saved:
+            return
+        try:
+            self.tv.set_picture_settings(saved)
+            self.picture.clear()
+            log.info("%s: luce e contrasto rimessi (%s)", self.name,
+                     ", ".join("%s %s" % kv for kv in sorted(saved.items())))
+        except Exception as e:  # noqa: BLE001
+            log.warning("%s: luce e contrasto non rimessi, riprovo più tardi: %s", self.name, e)
+
     def _screen_off(self) -> None:
         try:
             self.tv.screen_off()
@@ -435,6 +584,9 @@ class Guard:
     def _forget_flags(self) -> None:
         self.in_ad = self.we_muted = self.we_blanked = self.we_lowered = False
         self.saved_volume = self.lowered_to = self.blank_at = None
+        # luce e contrasto salvati restano in self.picture: si rimettono al ricollegamento
+        self.we_dimmed = self.dim_failed = False
+        self.dim_until = self.dim_app = self.timer_first = None
 
     # ---------- connessione e loghi ----------
 
@@ -471,7 +623,7 @@ class Guard:
     def _set_status(self, state: str, message: str, **extra) -> None:
         st = {"state": state, "message": message, "connected": self.tv is not None,
               "in_ad": self.in_ad, "we_muted": self.we_muted, "we_blanked": self.we_blanked,
-              "we_lowered": self.we_lowered, "updated": self.wall()}
+              "we_lowered": self.we_lowered, "we_dimmed": self.we_dimmed, "updated": self.wall()}
         st.update(extra)
         with self._status_lock:
             if st.get("state") != self._status.get("state") or st.get("message") != self._status.get("message"):

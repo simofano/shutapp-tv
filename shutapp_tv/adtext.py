@@ -14,6 +14,10 @@ programma a ogni screenshot costa quasi tutto il tempo (sul Pi 3 circa
 1,8 s a lettura, 29/11/2026). La libreria si prova prima in un processo a
 parte: se lì va in errore grave, si usa il programma `tesseract` come prima,
 e il servizio non cade.
+
+Sulle app di streaming si legge anche quanto manca alla fine della
+pubblicità ("Ad 0:18"), per lo schermo scuro con il conto alla rovescia
+(ad_seconds, aggiunto il 05/12/2026).
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ import difflib
 import io
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -306,3 +311,36 @@ def read_text(img: Image.Image, exe: Optional[str] = None) -> str:
             if engine is not None:
                 return engine.read(img)
     return run_tesseract(img, exe)
+
+
+# ---------- tempo che manca alla fine della pubblicità (app di streaming) ----------
+
+# Netflix, Prime Video e Disney+ mostrano in alto a destra quanto manca:
+# "Pubblicità 09", "Ad 0:18", "Pubblicità | 0:26" (screenshot 960×540).
+TIMER_BOX = (720, 0, 960, 90)
+TIMER_SCALE = 3
+TIMER_BRIGHT = 130
+_MIN_SEC = re.compile(r"(\d{1,2})\s*[:.]\s*([0-5]\d)")
+_NUMBER = re.compile(r"(?<!\d)(\d{1,3})(?!\d)")
+
+
+def timer_image(img: Image.Image) -> Image.Image:
+    """Angolo in alto a destra, ingrandito, scritta nera su fondo bianco."""
+    gray = img.crop(TIMER_BOX).convert("L")
+    big = gray.resize((gray.width * TIMER_SCALE, gray.height * TIMER_SCALE), Image.LANCZOS)
+    return big.point(lambda v: 0 if v > TIMER_BRIGHT else 255)
+
+
+def parse_seconds(text: str) -> Optional[int]:
+    """Secondi da "0:18", "1:05" o, come su Netflix, "09". None se non c'è un tempo."""
+    m = _MIN_SEC.search(text)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    numbers = _NUMBER.findall(text)
+    return int(numbers[-1]) if numbers else None   # "1 di 2 · 45": conta l'ultimo
+
+
+def ad_seconds(img: Image.Image, exe: Optional[str] = None) -> Optional[int]:
+    """Quanti secondi di pubblicità mancano secondo la scritta in alto a destra.
+    None se non si legge. TextUnavailable se Tesseract non c'è."""
+    return parse_seconds(read_text(timer_image(img), exe))

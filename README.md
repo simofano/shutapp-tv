@@ -6,7 +6,7 @@ shutApp gira sul Raspberry Pi e mette in **muto** le TV LG durante la **pubblici
 - **Prime Video:** riconosce la pillola grigia "Ad 0:31" in alto a destra.
 - **Disney+:** riconosce "Pubblicità | 0:26" con la barretta che si riempie, in alto a destra.
 - **Canali TV** (sperimentale): impara il logo di ogni canale; quando il logo sparisce, è pubblicità.
-- Facoltativo: schermo nero durante gli spot, messaggio sulla TV, volume basso invece del muto.
+- Facoltativo: schermo nero o scuro durante gli spot, messaggio sulla TV, volume basso invece del muto.
 - Più TV insieme, ognuna per conto suo.
 - Pagina web per vedere cosa succede e abbinare le TV: `http://IP-del-Pi:8091`.
 
@@ -108,7 +108,7 @@ Valgono per tutte le TV. Ogni TV può avere le sue: apri "Opzioni" nella scheda 
 | Disney+ | Muto durante la pubblicità di Disney+ |
 | Canali TV: logo | Muto quando sparisce il logo del canale (sperimentale) |
 | Canali TV: scritte | Muto quando negli angoli compare "Pubblicità", "Promo" o simili (sperimentale, spenta all'inizio). Il muto resta per alcuni secondi dopo l'ultima scritta vista (25 all'inizio, si cambia sotto la casella). Gli spot senza scritta restano con l'audio |
-| Schermo nero | Durante lo spot spegne anche lo schermo; audio e programma continuano |
+| Schermo durante gli spot | Barra con tre scelte. **Normale**: lo schermo resta com'è. **Nero**: spegne il pannello, la TV resta accesa e audio e programma continuano. **Scuro** (solo Netflix, Prime, Disney+): abbassa luce e contrasto, l'immagine si intravede ancora; vedi sotto |
 | Messaggio a inizio spot | Mostra sulla TV "🔇 shutApp: pubblicità in muto" |
 | Messaggio a fine spot | Mostra sulla TV "🔊 shutApp: fine pubblicità" |
 | Volume basso invece del muto | Abbassa il volume (livello a scelta) e a fine spot lo rimette com'era |
@@ -130,6 +130,17 @@ Su alcuni canali il logo resta anche durante gli spot (es. Cartoonito, Frisbee),
 - Per cambiarle, aggiungi in `/etc/shutapp-tv/config.json` una riga come `"ad_words": ["pubblicita", "promo", "acquisti"]` (una parola per voce, senza accenti). Vale per tutte le TV.
 - Il muto resta finché vede una scritta e per i secondi scelti dopo l'ultima: così copre anche gli spot che seguono, dove la scritta compare solo all'inizio.
 - Con questa opzione attiva shutApp guarda lo schermo circa **ogni secondo**, perché su alcuni canali la scritta dura solo 2 secondi. Il logo si controlla comunque ogni 2,5 secondi, come prima.
+
+### Schermo scuro
+
+Netflix, Prime Video e Disney+ scrivono in alto a destra quanto manca alla fine della pubblicità ("Pubblicità 09", "Ad 0:18", "Pubblicità | 0:26"). Con **Scuro** in "Schermo durante gli spot" shutApp:
+
+1. a inizio spot mette il muto e legge quel tempo (con **Tesseract**) due volte, a 1,5 secondi di distanza, per essere sicuro di averlo letto bene;
+2. porta la retroilluminazione a 0, e luminosità e contrasto ai valori scelti sotto la barra (all'inizio luminosità 25 e contrasto 15; da 0 a 100, più basso = più scuro);
+3. aspetta la fine del conto alla rovescia **senza guardare lo schermo**: con il contrasto basso anche gli screenshot diventano scuri e i riconoscitori non funzionerebbero. Controlla solo, ogni 2 secondi, che tu sia ancora nella stessa app; se esci, rimette subito tutto;
+4. alla fine rimette luce e contrasto com'erano e ricontrolla: se c'è un altro spot rilegge il tempo e riscurisce, altrimenti toglie il muto.
+
+Se il tempo non si legge, o mancano meno di 5 secondi, resta il solo muto. I valori di prima si salvano in `/var/lib/shutapp-tv/<id-tv>/picture.json`: se il Pi si spegne mentre lo schermo è scuro, li rimette appena ritrova la TV. Sui canali TV lo schermo scuro non si usa (non c'è un conto alla rovescia).
 
 ### Screenshot per insegnare nuove pubblicità
 
@@ -187,6 +198,8 @@ sudo bash uninstall.sh --tutto
 | Il muto non si toglie su un canale | Premi **Reimpara questo canale**; se succede spesso, spegni l'opzione "Canali TV: logo" |
 | Nella scheda della TV compare "scritte: Tesseract non installato" | Sul Pi: `sudo apt install tesseract-ocr` |
 | Col muto per le scritte, il programma riparte muto troppo a lungo | Abbassa i "secondi di muto dopo l'ultima scritta" |
+| Con lo schermo scuro c'è solo il muto | Il tempo dello spot non si legge: premi **📸 Pubblicità** durante lo spot e manda lo screenshot. Controlla anche che Tesseract sia installato |
+| La TV è rimasta scura | Riavvia shutApp (`sudo systemctl restart shutapp-tv`): rimette i valori salvati. Altrimenti sistema luce e contrasto dal menu della TV |
 | La pagina non si apre | Sul Pi: `sudo systemctl status shutapp-tv` e `journalctl -u shutapp-tv -n 50` |
 
 ## Dove sono i file
@@ -195,11 +208,11 @@ sudo bash uninstall.sh --tutto
 | --- | --- |
 | `/opt/shutapp-tv/` | Il programma |
 | `/etc/shutapp-tv/config.json` | Porta web, opzioni e lista delle TV |
-| `/var/lib/shutapp-tv/<id-tv>/` | Chiave di abbinamento e loghi imparati di ogni TV |
+| `/var/lib/shutapp-tv/<id-tv>/` | Chiave di abbinamento e loghi imparati di ogni TV; `picture.json` solo mentre lo schermo è scuro |
 
 ## Per chi sviluppa
 
-- Codice in `shutapp_tv/`: `ssap.py` (TV LG), `detectors.py` (riconoscitori), `adtext.py` (scritte di pubblicità con Tesseract), `guard.py` (guardiano di una TV), `service.py` (più TV), `store.py` (file), `web.py` e `static/index.html` (pagina), `cli.py` (comandi).
+- Codice in `shutapp_tv/`: `ssap.py` (TV LG), `detectors.py` (riconoscitori), `adtext.py` (scritte di pubblicità e tempo che manca, con Tesseract), `guard.py` (guardiano di una TV), `service.py` (più TV), `store.py` (file), `web.py` e `static/index.html` (pagina), `cli.py` (comandi).
 - Test: `python -m unittest discover -s tests`.
 - Sul PC si può provare senza installare: imposta le variabili `SHUTAPP_CONFIG` e `SHUTAPP_DATA` su una cartella di prova e usa `python run.py <comando>`.
 - Il pacchetto per il Pi si rifà da PowerShell, nella cartella del progetto, con:

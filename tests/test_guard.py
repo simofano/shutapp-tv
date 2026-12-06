@@ -351,6 +351,212 @@ class OptionsTest(unittest.TestCase):
         self.assertTrue(o.anything_on())
         self.assertEqual(o.text_hold, 30)
 
+    def test_schermo_scuro(self):
+        o = g.Options.from_dict({"dim": 1, "dim_level": "20", "dim_brightness": "10"})
+        self.assertTrue(o.dim)
+        self.assertEqual(o.dim_level, 20)
+        self.assertEqual(o.dim_brightness, 10)
+        self.assertEqual(g.Options().dim_level, 15)
+        self.assertEqual(g.Options().dim_brightness, 25)
+
+
+class DimGuardTest(unittest.TestCase):
+    """Schermo scuro con il conto alla rovescia, con un lettore del tempo finto."""
+
+    def setUp(self):
+        self.tv = MemTv()
+        self.secs = None        # quello che "c'è scritto" in alto a destra
+        self.clock = Clock()
+        self.picture = g.PictureMemory()
+
+    def guard(self, **opts):
+        opts.setdefault("dim", True)
+        options = g.Options.from_dict(opts)
+        return g.Guard("tv1", self.tv.connect, lambda: options, clock=self.clock, wall=self.clock,
+                       read_timer=lambda img: self.secs, picture=self.picture)
+
+    def shots(self):
+        return self.tv.calls.count("screenshot")
+
+    def start_dim(self, gd, secs=30):
+        """Inizio spot con due letture che tornano: la seconda accende lo schermo scuro."""
+        self.tv.netflix_ad = True
+        self.secs = secs
+        gd.tick()
+        self.assertTrue(self.tv.muted)
+        self.assertEqual(self.tv.picture["backlight"], "25")    # una lettura sola: non basta
+        self.clock.advance(1.5)
+        self.secs = secs - 1
+        gd.tick()
+        self.assertEqual(self.tv.picture["backlight"], "0")
+        self.assertEqual(self.tv.picture["contrast"], "15")
+        self.assertEqual(self.tv.picture["brightness"], "25")
+
+    def test_scuro_conto_alla_rovescia_e_ripristino(self):
+        gd = self.guard()
+        self.start_dim(gd, 30)                    # 29 s dalle 1001,5 → fino alle 1030,5
+        self.assertTrue(gd.status()["we_dimmed"])
+        self.assertIn("schermo scuro per 29 s", gd.status()["message"])
+        self.assertEqual(self.picture.load(), {"backlight": "25", "brightness": "50", "contrast": "100"})
+        n = self.shots()
+        for _ in range(13):                       # 26 s di controlli leggeri
+            self.clock.advance(2)
+            self.assertLessEqual(gd.tick(), 2)
+        self.assertEqual(self.shots(), n)         # nessuno screenshot durante il conto
+        self.assertIn("ancora 3 s", gd.status()["message"])
+        self.assertTrue(self.tv.muted)
+        self.clock.advance(3)
+        self.assertEqual(gd.tick(), 1.5)          # luce rimessa, si aspetta prima di guardare
+        self.assertEqual(self.tv.picture, {"backlight": "25", "brightness": "50", "contrast": "100"})
+        self.assertIsNone(self.picture.load())
+        self.assertTrue(self.tv.muted)            # il muto resta fino al controllo
+        self.tv.netflix_ad = False
+        gd.tick()
+        self.assertFalse(self.tv.muted)
+        self.assertGreater(self.shots(), n)
+
+    def test_altro_spot_dopo_il_conto(self):
+        gd = self.guard()
+        self.start_dim(gd, 10)
+        self.clock.advance(10)
+        gd.tick()                                 # fine conto: luce rimessa
+        self.assertEqual(self.tv.picture["backlight"], "25")
+        self.secs = 20
+        gd.tick()                                 # c'è ancora pubblicità: si rilegge
+        self.assertTrue(self.tv.muted)
+        self.clock.advance(1.5)
+        self.secs = 19
+        gd.tick()
+        self.assertEqual(self.tv.picture["backlight"], "0")
+
+    def test_letture_che_non_tornano(self):
+        gd = self.guard()
+        self.tv.netflix_ad = True
+        self.secs = 30
+        gd.tick()
+        self.clock.advance(1.5)
+        self.secs = 80                            # cifra letta male
+        gd.tick()
+        self.assertEqual(self.tv.picture["backlight"], "25")
+        self.clock.advance(1.5)
+        self.secs = 78                            # da qui tornano
+        gd.tick()
+        self.assertEqual(self.tv.picture["backlight"], "0")
+
+    def test_tempo_non_letto_o_troppo_corto_solo_muto(self):
+        for secs in (None, 3, 900):
+            self.setUp()
+            gd = self.guard()
+            self.tv.netflix_ad = True
+            self.secs = secs
+            for _ in range(3):
+                gd.tick()
+                self.clock.advance(1.5)
+            self.assertTrue(self.tv.muted, secs)
+            self.assertEqual(self.tv.picture["backlight"], "25", secs)
+            self.assertNotIn("get_picture", self.tv.calls)
+
+    def test_uscita_dall_app_rimette_tutto(self):
+        gd = self.guard()
+        self.start_dim(gd)
+        self.tv.app = "com.webos.app.home"
+        self.clock.advance(2)
+        gd.tick()
+        self.assertEqual(self.tv.picture["backlight"], "25")
+        self.assertEqual(self.tv.picture["contrast"], "100")
+        self.assertFalse(self.tv.muted)
+
+    def test_opzione_spenta_durante_il_conto(self):
+        options = {"dim": True}
+        gd = g.Guard("tv1", self.tv.connect, lambda: g.Options.from_dict(options), clock=self.clock,
+                     wall=self.clock, read_timer=lambda img: self.secs, picture=self.picture)
+        self.start_dim(gd)
+        options["dim"] = False
+        self.clock.advance(2)
+        gd.tick()
+        self.assertEqual(self.tv.picture["backlight"], "25")
+        self.assertTrue(self.tv.muted)            # lo spot c'è ancora: il muto resta
+
+    def test_luce_rimessa_dopo_un_riavvio(self):
+        """Pi spento durante lo schermo scuro: i valori salvati si rimettono al collegamento."""
+        self.picture.save({"backlight": "25", "contrast": "100"})
+        self.tv.picture.update(backlight="0", contrast="15")
+        self.tv.app = "com.webos.app.home"
+        gd = self.guard()
+        gd.tick()
+        self.assertEqual(self.tv.picture["backlight"], "25")
+        self.assertEqual(self.tv.picture["contrast"], "100")
+        self.assertIsNone(self.picture.load())
+
+    def test_originali_salvati_non_si_perdono(self):
+        """Se rimettere la luce non era riuscito, al nuovo spot non si salvano i valori scuri."""
+        self.picture.save({"backlight": "25", "contrast": "100"})
+        self.tv.picture_refused = True
+        gd = self.guard()
+        gd.tick()                                 # al collegamento non riesce a rimetterli
+        self.assertIsNotNone(self.picture.load())
+        self.tv.picture_refused = False
+        self.tv.picture.update(backlight="0", contrast="15")    # la TV è rimasta scura
+        self.tv.netflix_ad = True
+        self.secs = 11
+        gd.tick()
+        self.clock.advance(1.5)
+        self.secs = 10
+        gd.tick()                                 # schermo scuro: non rilegge i valori scuri
+        self.assertTrue(gd.we_dimmed)
+        self.assertEqual(self.picture.load(), {"backlight": "25", "contrast": "100"})
+        self.clock.advance(10)
+        gd.tick()
+        self.assertEqual(self.tv.picture["backlight"], "25")
+        self.assertEqual(self.tv.picture["contrast"], "100")
+        self.assertNotIn("get_picture", self.tv.calls)
+
+    def test_tv_che_non_lascia_scurire(self):
+        self.tv.picture_refused = True
+        gd = self.guard()
+        self.tv.netflix_ad = True
+        for s in (30, 29, 27, 26):
+            self.secs = s
+            gd.tick()
+            self.clock.advance(1.5)
+        self.assertTrue(self.tv.muted)
+        self.assertEqual(len([c for c in self.tv.calls if c.startswith("set_picture")]), 1)  # un tentativo
+        self.assertEqual(gd.status()["message"], "Netflix: PUBBLICITÀ")
+
+    def test_livelli_scelti(self):
+        gd = self.guard(dim_level=5, dim_brightness=10)
+        self.tv.netflix_ad = True
+        self.secs = 30
+        gd.tick()
+        self.clock.advance(1.5)
+        self.secs = 29
+        gd.tick()
+        self.assertEqual(self.tv.picture, {"backlight": "0", "brightness": "10", "contrast": "5"})
+
+    def test_tv_senza_luminosita(self):
+        """Se la TV non dice la luminosità, si abbassano solo luce e contrasto."""
+        del self.tv.picture["brightness"]
+        gd = self.guard()
+        self.tv.netflix_ad = True
+        self.secs = 30
+        gd.tick()
+        self.clock.advance(1.5)
+        self.secs = 29
+        gd.tick()
+        self.assertEqual(self.tv.picture, {"backlight": "0", "contrast": "15"})
+
+    def test_scuro_al_posto_del_nero(self):
+        gd = self.guard(blank=True, toasts=False)
+        self.start_dim(gd)
+        self.assertNotIn("screen_off", self.tv.calls)
+
+    def test_spegnimento_del_servizio(self):
+        gd = self.guard()
+        self.start_dim(gd)
+        gd.shutdown()
+        self.assertEqual(self.tv.picture["backlight"], "25")
+        self.assertFalse(self.tv.muted)
+
 
 class TextGuardTest(unittest.TestCase):
     """Scritte "PUBBLICITÀ"/"Promo" sui canali, con un lettore di scritte finto."""

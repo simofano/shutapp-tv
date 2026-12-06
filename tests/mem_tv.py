@@ -60,6 +60,8 @@ class MemTv:
         self.netflix_ad = False
         self.frame: Optional[Callable[[], bytes]] = None   # screenshot dei canali
         self.stream_shot: Optional[str] = None             # immagine di prova per le app
+        self.picture = {"backlight": "25", "brightness": "50", "contrast": "100"}
+        self.picture_refused = False  # TV che non lascia cambiare l'immagine
         self.offline = False          # TV spenta / rete giù
         self.pairing_broken = False   # chiave non più valida
         self.connects = 0
@@ -132,6 +134,17 @@ class MemClient:
     def screen_on(self) -> None:
         self._call("screen_on")
         self.tv.screen_off = False
+
+    def get_picture_settings(self, keys: List[str]) -> dict:
+        self._call("get_picture")
+        return {k: v for k, v in self.tv.picture.items() if k in keys}
+
+    def set_picture_settings(self, settings: dict) -> str:
+        self._call("set_picture(%s)" % ",".join("%s=%s" % kv for kv in sorted(settings.items())))
+        if self.tv.picture_refused:
+            raise ssap.TvError("La TV non permette di cambiare l'immagine")
+        self.tv.picture.update({k: str(v) for k, v in settings.items()})
+        return "luna"
 
     def toast(self, msg: str) -> None:
         self._call("toast")

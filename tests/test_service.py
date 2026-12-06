@@ -114,6 +114,17 @@ class StoreTest(TempStoreCase):
         again.save("46 Cartoonito HD", [])
         self.assertEqual(self.store.logo_store(i).load("46 Cartoonito HD"), [])
 
+    def test_luce_e_contrasto_su_file(self):
+        """Mentre lo schermo è scuro i valori di prima restano anche dopo un riavvio."""
+        i = self.store.add_tv("10.0.0.1", "k")
+        self.assertIsNone(self.store.picture_memory(i).load())
+        self.store.picture_memory(i).save({"backlight": "25", "contrast": "100"})
+        again = self.store.picture_memory(i)
+        self.assertEqual(again.load(), {"backlight": "25", "contrast": "100"})
+        again.clear()
+        self.assertIsNone(self.store.picture_memory(i).load())
+        again.clear()                       # già tolto: nessun errore
+
     def test_id_non_valido(self):
         with self.assertRaises(ValueError):
             self.store.tv_dir("../etc")

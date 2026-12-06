@@ -57,6 +57,17 @@
   label.opt input { margin-top: 4px; width: 18px; height: 18px; flex: none; }
   .opt small { display: block; color: var(--muted); font-size: 13px; }
   .level { display: flex; align-items: center; gap: 8px; margin-left: 28px; }
+  /* scelta a segmenti: radio nascosti, etichette come pulsanti uniti */
+  fieldset.screen { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; min-width: 0; }
+  fieldset.screen legend { padding: 0; margin-bottom: 6px; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--card); }
+  .seg label { flex: 1; text-align: center; padding: 8px 6px; font-size: 14px; cursor: pointer;
+               border-left: 1px solid var(--line); user-select: none; }
+  .seg label:first-of-type { border-left: 0; }
+  .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+  .seg input:checked + label { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .seg input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: -4px; }
+  fieldset.screen small { color: var(--muted); font-size: 13px; }
   .level input { width: 70px; font: inherit; padding: 4px 6px; border-radius: 7px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
   details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
   summary { cursor: pointer; color: var(--muted); font-size: 14px; }
@@ -148,11 +159,18 @@ const OPTS = [
   ["disney", "Disney+", "Muto durante la pubblicità di Disney+."],
   ["live", "Canali TV: logo", "Muto quando sparisce il logo del canale (sperimentale)."],
   ["live_text", "Canali TV: scritte", "Muto quando negli angoli compare «Pubblicità», «Promo» o simili (sperimentale). Gli spot senza scritta restano con l'audio."],
-  ["blank", "Schermo nero", "Durante lo spot spegne anche lo schermo; audio e programma continuano."],
+  ["screen"],   // scelta normale / nero / scuro (SCREEN qui sotto)
   ["toasts", "Messaggio a inizio spot", "Mostra sulla TV «🔇 shutApp: pubblicità in muto»."],
   ["toast_end", "Messaggio a fine spot", "Mostra sulla TV «🔊 shutApp: fine pubblicità»."],
   ["low_volume", "Volume basso invece del muto", "Abbassa il volume e a fine spot lo rimette com'era."],
 ];
+// Schermo durante gli spot: nel config sono le opzioni "blank" e "dim", qui una scelta sola.
+const SCREEN = [
+  ["normal", "Normale", "Durante lo spot lo schermo resta com'è."],
+  ["blank", "Nero", "Durante lo spot spegne il pannello: la TV resta accesa, audio e programma continuano."],
+  ["dim", "Scuro", "Solo Netflix, Prime e Disney+: durante lo spot abbassa luce e contrasto, l'immagine si intravede. Legge quanto dura lo spot e a fine conto alla rovescia rimette tutto. Se il tempo non si legge, e sui canali TV, solo muto."],
+];
+let radioGroups = 0;   // nome diverso per ogni gruppo (opzioni comuni e di ogni TV)
 const STATES = {
   netflix: ["Netflix", "b-ok"], netflix_ad: ["Pubblicità", "b-ad"],
   streaming: ["Film o serie", "b-ok"], streaming_ad: ["Pubblicità", "b-ad"], live: ["Programma", "b-ok"],
@@ -197,6 +215,7 @@ function when(ts) {
 function optionsBox(values, onChange) {
   const box = el("div", {class: "opts"});
   for (const [key, title, help] of OPTS) {
+    if (key === "screen") { box.append(screenBox(values, onChange)); continue; }
     const cb = el("input", {type: "checkbox", checked: !!values[key],
       onchange: () => onChange({[key]: cb.checked})});
     box.append(el("label", {class: "opt"}, cb, el("span", {}, title, el("small", {}, help))));
@@ -216,6 +235,30 @@ function optionsBox(values, onChange) {
   return box;
 }
 
+function screenBox(values, onChange) {
+  const name = "screen-" + (++radioGroups);
+  const current = values.dim ? "dim" : values.blank ? "blank" : "normal";
+  const box = el("fieldset", {class: "screen"}, el("legend", {}, "Schermo durante gli spot"));
+  const seg = el("div", {class: "seg"});
+  for (const [value, title] of SCREEN) {
+    const id = name + "-" + value;
+    const rb = el("input", {type: "radio", name, value, id, checked: value === current,
+      onchange: () => { if (rb.checked) onChange({blank: value === "blank", dim: value === "dim"}); }});
+    seg.append(rb, el("label", {for: id}, title));
+  }
+  box.append(seg, el("small", {}, SCREEN.find(([v]) => v === current)[2]));
+  if (current === "dim") {
+    box.append(el("small", {}, "Valori durante lo spot, da 0 a 100: più bassi = più scuro. A fine spot tornano quelli di prima."));
+    for (const [key, label, def] of [["dim_brightness", "Luminosità:", 25], ["dim_level", "Contrasto:", 15]]) {
+      const inp = el("input", {type: "number", min: 0, max: 100, value: values[key],
+        onfocus: () => editing = true, onblur: () => editing = false,
+        onchange: () => onChange({[key]: Math.max(0, Math.min(100, parseInt(inp.value || String(def), 10)))})});
+      box.append(el("div", {class: "level", style: "margin-left:0"}, el("span", {class: "sub", style: "min-width:90px"}, label), inp));
+    }
+  }
+  return box;
+}
+
 function tvCard(tv) {
   const st = tv.status || {};
   let [label, cls] = STATES[st.state] || [st.state || "?", "b-idle"];
@@ -227,7 +270,7 @@ function tvCard(tv) {
   card.append(el("p", {class: "msg"}, st.message || ""));
   let meta = "IP " + tv.ip;
   if (st.channel && st.score != null) meta += " · logo " + st.score + "% · " + (st.logos || 0) + " loghi per questo canale";
-  if (st.in_ad) meta += " · " + (st.we_lowered ? "volume abbassato" : st.we_muted ? "in muto" : "spot (muto dell'utente)") + (st.we_blanked ? ", schermo nero" : "");
+  if (st.in_ad) meta += " · " + (st.we_lowered ? "volume abbassato" : st.we_muted ? "in muto" : "spot (muto dell'utente)") + (st.we_blanked ? ", schermo nero" : "") + (st.we_dimmed ? ", schermo scuro" : "");
   card.append(el("div", {class: "meta"}, meta));
 
   const row = el("div", {class: "row"});

@@ -129,7 +129,7 @@ class Manager:
             logos.clear()
         gd = Guard(tv.get("name") or tv_id, make(tv, self.store),
                    lambda: self.store.options_for(tv_id), logos=logos, timing=self.timing,
-                   words=self.store.ad_words)
+                   words=self.store.ad_words, picture=self.store.picture_memory(tv_id))
         self.guards[tv_id] = gd
         gd.start()
         log.info("%s: guardiano avviato (%s, %s)", tv_id, tv.get("name"), tv.get("ip"))
