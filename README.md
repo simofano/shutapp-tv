@@ -26,7 +26,7 @@ shutApp gira sul Raspberry Pi e mette in **muto** le TV LG durante la **pubblici
 2. Copia il pacchetto sul Pi. Sostituisci `rpi.local` con l'indirizzo del Pi se non funziona (lo vedi sul Pi con il comando `hostname -I`):
 
    ```powershell
-   scp C:\Projects\CLAUDE\shut-app\dist\shutapp-tv.tar.gz simone@rpi.local:~
+   scp C:\Projects\CLAUDE\shutapp-tv\dist\shutapp-tv.tar.gz simone@rpi.local:~
    ```
 
    La prima volta ti chiede se ti fidi del Pi: scrivi `yes`. Poi scrivi la password dell'utente `simone` del Pi.
